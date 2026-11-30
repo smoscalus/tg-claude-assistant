@@ -82,6 +82,13 @@ class Assistant:
 
     # ---------------------------------------------------------------- sessions
     def _start_session(self, outgoing: bool, first_text: str | None, context: str | None = None) -> CallSession:
+        if self.detached:
+            # A task from an earlier call is still running in this same conversation;
+            # without this note the new call's Claude would start doing it again.
+            note = ("[Note: a task you started in the previous call is still running in the background "
+                    "(it continues this same conversation). Do not redo it; if asked, say it is in progress "
+                    "and that you will call back when it is done.]")
+            context = f"{context}\n{note}" if context else note
         session = CallSession(self, self.cfg.owner_id, outgoing, first_text, context)
         self.session = session
         self._idle.clear()
