@@ -2,3 +2,5 @@
 *.wav binary
 *.mp3 binary
 *.onnx binary
+*.cmd text eol=crlf
+*.vbs text eol=crlf

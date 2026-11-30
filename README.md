@@ -90,6 +90,19 @@ Manual test of an outgoing call:
 python -m assistant --announce "Hello from your assistant"
 ```
 
+### Start automatically (Windows)
+
+```bash
+python scripts/autostart.py install     # start at login, hidden, auto-restart on crash
+python scripts/autostart.py status
+python scripts/autostart.py uninstall   # remove and stop
+```
+
+This adds a launcher to your Startup folder, so no admin rights are needed. It runs
+[`scripts/run_forever.cmd`](scripts/run_forever.cmd) in the background, which restarts the assistant 15 s after it
+exits. Output goes to `logs/service.log`. If another copy is already running (e.g. in a terminal), the background copy
+waits and takes over when that copy stops.
+
 ## The Stop hook
 
 `setup.py` writes `.claude/settings.local.json` (git-ignored, contains absolute paths).

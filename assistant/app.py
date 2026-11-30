@@ -231,6 +231,16 @@ class Assistant:
 
     async def run(self, announce_text: str | None = None) -> None:
         """Run as a daemon, or (with `announce_text`) make one call and exit."""
+        # Claim the IPC port first: it doubles as the "already running" check,
+        # so a second instance quits before loading models or touching Telegram.
+        server = None
+        try:
+            server = await asyncio.start_server(self._handle_ipc, self.cfg.ipc_host, self.cfg.ipc_port)
+            log.info("IPC listening on %s:%s", self.cfg.ipc_host, self.cfg.ipc_port)
+        except OSError as e:
+            if announce_text is None:
+                raise SystemExit(f"Port {self.cfg.ipc_port} is busy - is the assistant already running? ({e})")
+
         self._make_silence()
         log.info("Loading speech recognition model...")
         await asyncio.to_thread(self.stt.load)
@@ -239,14 +249,6 @@ class Assistant:
         me = await self.client.get_me()
         log.info("Logged in as %s (id %s)", me.first_name, me.id)
         await self._resolve_owner()
-
-        server = None
-        try:
-            server = await asyncio.start_server(self._handle_ipc, self.cfg.ipc_host, self.cfg.ipc_port)
-            log.info("IPC listening on %s:%s", self.cfg.ipc_host, self.cfg.ipc_port)
-        except OSError as e:
-            if announce_text is None:
-                raise SystemExit(f"Port {self.cfg.ipc_port} is busy - is the assistant already running? ({e})")
 
         try:
             if announce_text is not None:
