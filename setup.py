@@ -367,6 +367,19 @@ def main() -> None:
     env["WHISPER_MODEL"] = ask(
         "whisper_model", "Whisper model (tiny/base/small/medium/large-v3/turbo)", env.get("WHISPER_MODEL") or "small"
     )
+    if yes("persona", "Playful mascot persona (talks about itself by name: 'Claude finished it!')?",
+           env.get("VOICE_PERSONA") == "mascot"):
+        name = "Клод" if lang == "ru" else "Claude"
+        env |= {
+            "VOICE_PERSONA": "mascot",
+            "ASSISTANT_NAME": ask("assistant_name", "Name it calls itself", env.get("ASSISTANT_NAME") or name),
+            "ANNOUNCE_PREFIX": "",
+            "ANNOUNCE_SUMMARIZE": "true",  # retell task reports in the persona's voice
+        }
+        n = env["ASSISTANT_NAME"]
+        env["GREETING_TEXT"] = f"{n} на связи! Что делаем?" if lang == "ru" else f"{n} here! What are we doing?"
+    else:
+        env["VOICE_PERSONA"] = ""
 
     print("\n[4/4] Claude Code")
     claude_bin = env.get("CLAUDE_BIN") or find_claude_bin() or ""

@@ -123,6 +123,7 @@ How it behaves:
 | `WHISPER_COMPUTE_TYPE` | On GTX 10xx/16xx (no tensor cores) use `int8_float32`: about 5x faster than the `float16` default there. |
 | `TTS_ENGINE` | `edge` uses online Microsoft voices: best quality, about 1 s per phrase, and the service sometimes rate-limits. `piper` uses local voices: about 0.15 s per phrase and works offline. If `PIPER_VOICE` is set, Piper also takes over automatically when edge-tts fails. |
 | `TTS_VOICE` / `PIPER_VOICE` | Voice for each engine: run `edge-tts --list-voices`, or see [Piper voices](https://huggingface.co/rhasspy/piper-voices). Piper voices download on first use. |
+| `VOICE_PERSONA` / `ASSISTANT_NAME` | `mascot` makes Claude a playful mascot that talks about itself by name ("Claude finished it! What's next?"), with simple words and accurate facts. Task reports are retold in the same style when `ANNOUNCE_SUMMARIZE=true`. |
 | `CALLBACK_MIN_SECONDS` | Hang up mid-task: a result that comes within this many seconds is sent as a text message, a later one gets a callback. |
 | `POWER_ACTION_RULES` / `POWER_ACTION_DELAY` | Voice confirmation and a delay for shutdown, restart and sleep. Set `POWER_ACTION_RULES=false` to turn the rules off. |
 | `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |

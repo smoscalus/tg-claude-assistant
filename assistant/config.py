@@ -28,6 +28,19 @@ DEFAULT_VOICE_PROMPT = (
 )
 
 
+def mascot_persona(name: str) -> str:
+    """Playful 'mascot' personality for voice turns (VOICE_PERSONA=mascot)."""
+    return (
+        f"\n\nPersonality: you are {name}, the cheerful mascot version of yourself. Talk about "
+        f"yourself in the third person by name, for example \"{name} is on it!\", \"{name} finished "
+        f"that thing!\", \"{name} is listening, what's next?\". Be warm, playful and upbeat, a bit "
+        "cheeky, but never at the expense of facts: everything you report must be accurate and "
+        "you still do real work. Prefer simple everyday words to technical jargon (say 'saved "
+        "the changes' rather than naming git commands) unless the user asks for details. Write "
+        f"the name exactly as \"{name}\" and use correct grammar for it in the user's language."
+    )
+
+
 def power_rules(delay: int) -> str:
     """Extra voice-prompt rules for shutdown/restart-style commands."""
     if os.name == "nt":
@@ -96,6 +109,8 @@ class Config:
     claude_timeout: int
     claude_model: str
     voice_prompt: str
+    persona: str
+    assistant_name: str
 
     whisper_model: str
     whisper_device: str
@@ -156,6 +171,9 @@ def load_config(require_telegram: bool = True) -> Config:
                 "Run `python setup.py` first."
             )
 
+    persona = _get("VOICE_PERSONA").lower()
+    name = _get("ASSISTANT_NAME", "Claude")
+
     tmp_dir = PROJECT_ROOT / "tmp"
     tmp_dir.mkdir(exist_ok=True)
 
@@ -171,7 +189,10 @@ def load_config(require_telegram: bool = True) -> Config:
         claude_timeout=int(_get("CLAUDE_TIMEOUT", "600")),
         claude_model=_get("CLAUDE_MODEL"),
         voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
+        + (mascot_persona(name) if persona == "mascot" else "")
         + (power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""),
+        persona=persona,
+        assistant_name=name,
         whisper_model=_get("WHISPER_MODEL", "small"),
         whisper_device=_get("WHISPER_DEVICE", "auto"),
         whisper_compute_type=_get("WHISPER_COMPUTE_TYPE", "default"),

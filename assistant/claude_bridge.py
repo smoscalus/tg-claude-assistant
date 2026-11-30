@@ -181,10 +181,19 @@ async def summarize_for_speech(cfg: Config, text: str) -> str:
     Runs in a throwaway directory without --continue so it never becomes the
     "most recent conversation" of the real working directory.
     """
+    style = ""
+    if cfg.persona == "mascot":
+        name = cfg.assistant_name
+        style = (
+            f" Speak as {name}, a cheerful mascot: talk about yourself in the third person "
+            f"by name (e.g. \"{name} finished ...!\"), playful and warm, simple everyday words "
+            "instead of jargon, but keep every fact accurate. You may end with a short question "
+            "about what to do next."
+        )
     prompt = (
         "Rewrite the following report of a finished coding task as a short "
         "spoken summary of two or three sentences, in the same language as "
-        "the report. Plain text only, no markdown, no paths, no code.\n\n" + text
+        "the report. Plain text only, no markdown, no paths, no code." + style + "\n\n" + text
     )
     with tempfile.TemporaryDirectory(prefix="tgca_") as tmp:
         proc = await asyncio.create_subprocess_exec(
