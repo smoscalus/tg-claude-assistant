@@ -1,0 +1,180 @@
+"""Configuration loaded exclusively from the `.env` file / environment."""
+
+from __future__ import annotations
+
+import glob
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ENV_PATH = PROJECT_ROOT / ".env"
+
+# Set on every `claude` subprocess we spawn, so the Stop hook can tell
+# our own voice turns apart from real tasks and not call back about them.
+INTERNAL_ENV_FLAG = "TG_ASSISTANT_INTERNAL"
+
+DEFAULT_VOICE_PROMPT = (
+    "You are talking to the user over a live phone call. Your reply will be "
+    "converted to speech. Answer briefly and conversationally, like a person "
+    "on the phone: one to four short sentences. Never use markdown, lists, "
+    "headings, tables, code blocks, emoji or URLs. Do not read out file paths "
+    "or code; describe what you did in plain words instead. Reply in the same "
+    "language the user speaks. You may still use your tools to do real work "
+    "when asked; then report the result briefly."
+)
+
+
+def _get(key: str, default: str = "") -> str:
+    value = os.getenv(key)
+    return default if value is None or value.strip() == "" else value.strip()
+
+
+def _bool(key: str, default: bool) -> bool:
+    return _get(key, str(default)).lower() in ("1", "true", "yes", "on")
+
+
+def _path(value: str) -> Path:
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else PROJECT_ROOT / p
+
+
+def find_claude_bin() -> str | None:
+    """Locate the claude executable: PATH first, then IDE-bundled copies."""
+    for name in ("claude", "claude.exe", "claude.cmd"):
+        found = shutil.which(name)
+        if found:
+            return found
+    home = Path.home()
+    patterns = [
+        home / ".vscode" / "extensions" / "anthropic.claude-code-*" / "resources" / "native-binary" / "claude*",
+        home / ".cursor" / "extensions" / "anthropic.claude-code-*" / "resources" / "native-binary" / "claude*",
+        home / ".local" / "bin" / "claude*",
+        home / ".claude" / "local" / "claude*",
+    ]
+    for pattern in patterns:
+        matches = sorted(glob.glob(str(pattern)), reverse=True)  # newest version first
+        for m in matches:
+            if Path(m).is_file():
+                return m
+    return None
+
+
+@dataclass
+class Config:
+    api_id: int
+    api_hash: str
+    owner_id: int | None
+    owner_username: str
+    session_name: str
+    session_dir: Path
+
+    claude_bin: str
+    claude_workdir: Path
+    claude_timeout: int
+    claude_model: str
+    voice_prompt: str
+
+    whisper_model: str
+    whisper_device: str
+    whisper_compute_type: str
+    whisper_language: str | None
+    models_dir: Path
+
+    tts_engine: str
+    tts_voice: str
+    piper_voice: str
+    tts_rate: str
+    tts_pitch: str
+
+    greeting_text: str
+    announce_prefix: str
+    call_idle_timeout: float
+    outgoing_ring_timeout: int
+    vad_threshold: float
+    vad_end_silence: float
+    vad_min_speech: float
+
+    announce_enabled: bool
+    announce_min_task_seconds: float
+    announce_max_chars: int
+    announce_summarize: bool
+
+    ipc_host: str
+    ipc_port: int
+    ipc_token: str
+
+    log_level: str
+    tmp_dir: Path
+
+    @property
+    def owner_peer(self) -> int | str:
+        """What to pass to Telegram APIs to address the owner."""
+        if self.owner_id:
+            return self.owner_id
+        return self.owner_username
+
+
+def load_config(require_telegram: bool = True) -> Config:
+    load_dotenv(ENV_PATH, override=False)
+
+    api_id = _get("API_ID")
+    api_hash = _get("API_HASH")
+    owner_id = _get("OWNER_ID")
+    owner_username = _get("OWNER_USERNAME").lstrip("@")
+
+    if require_telegram:
+        missing = [k for k, v in (("API_ID", api_id), ("API_HASH", api_hash)) if not v]
+        if not owner_id and not owner_username:
+            missing.append("OWNER_ID or OWNER_USERNAME")
+        if missing:
+            raise SystemExit(
+                f"Missing settings in {ENV_PATH}: {', '.join(missing)}. "
+                "Run `python setup.py` first."
+            )
+
+    tmp_dir = PROJECT_ROOT / "tmp"
+    tmp_dir.mkdir(exist_ok=True)
+
+    return Config(
+        api_id=int(api_id) if api_id else 0,
+        api_hash=api_hash,
+        owner_id=int(owner_id) if owner_id else None,
+        owner_username=owner_username,
+        session_name=_get("SESSION_NAME", "userbot"),
+        session_dir=_path(_get("SESSION_DIR", "sessions")),
+        claude_bin=_get("CLAUDE_BIN") or find_claude_bin() or "claude",
+        claude_workdir=_path(_get("CLAUDE_WORKDIR", str(PROJECT_ROOT))),
+        claude_timeout=int(_get("CLAUDE_TIMEOUT", "600")),
+        claude_model=_get("CLAUDE_MODEL"),
+        voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT),
+        whisper_model=_get("WHISPER_MODEL", "small"),
+        whisper_device=_get("WHISPER_DEVICE", "auto"),
+        whisper_compute_type=_get("WHISPER_COMPUTE_TYPE", "default"),
+        whisper_language=_get("WHISPER_LANGUAGE") or None,
+        models_dir=_path(_get("MODELS_DIR", "models")),
+        tts_engine=_get("TTS_ENGINE", "edge").lower(),
+        tts_voice=_get("TTS_VOICE", "en-US-AriaNeural"),
+        piper_voice=_get("PIPER_VOICE"),
+        tts_rate=_get("TTS_RATE", "+0%"),
+        tts_pitch=_get("TTS_PITCH", "+0Hz"),
+        greeting_text=_get("GREETING_TEXT", ""),
+        announce_prefix=_get("ANNOUNCE_PREFIX", ""),
+        call_idle_timeout=float(_get("CALL_IDLE_TIMEOUT", "120")),
+        outgoing_ring_timeout=int(_get("OUTGOING_RING_TIMEOUT", "45")),
+        vad_threshold=float(_get("VAD_THRESHOLD", "500")),
+        vad_end_silence=float(_get("VAD_END_SILENCE", "0.9")),
+        vad_min_speech=float(_get("VAD_MIN_SPEECH", "0.4")),
+        announce_enabled=_bool("ANNOUNCE_ENABLED", True),
+        announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),
+        announce_max_chars=int(_get("ANNOUNCE_MAX_CHARS", "700")),
+        announce_summarize=_bool("ANNOUNCE_SUMMARIZE", False),
+        ipc_host=_get("IPC_HOST", "127.0.0.1"),
+        ipc_port=int(_get("IPC_PORT", "47823")),
+        ipc_token=_get("IPC_TOKEN"),
+        log_level=_get("LOG_LEVEL", "INFO").upper(),
+        tmp_dir=tmp_dir,
+    )

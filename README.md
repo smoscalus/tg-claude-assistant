@@ -1,0 +1,158 @@
+# tg-claude-assistant
+
+Talk to [Claude Code](https://docs.claude.com/en/docs/claude-code) by **phone**: call a second Telegram account from
+your main one and have a voice conversation with Claude. When Claude finishes a task, it **calls you back** and reads
+out the result.
+
+```
+ your main account ──call──▶  userbot (2nd account)  ──▶ faster-whisper ──▶ claude -p --continue
+        ▲                         │                                               │
+        └──────── voice ──────────┴────────── edge-tts ◀──────────────────────────┘
+```
+
+## Features
+
+- **Incoming calls.** The userbot answers calls **only from your account (`OWNER_ID`)** and ignores everyone else.
+  Your speech is transcribed locally with `faster-whisper` and sent to one `claude -p --continue` process that stays
+  open for the whole call, so you keep talking in the same Claude Code conversation. The reply is spoken sentence by
+  sentence while Claude is still writing it, using `edge-tts` or local Piper voices. The first words usually come about
+  1.5 s after you stop talking. Claude is told to answer
+  briefly and conversationally, with no markdown or lists.
+- **Outgoing calls.** A Claude Code `Stop` hook calls you when Claude finishes a task and reads a summary. You
+  can keep talking afterwards. If you're already on a call, the summary is read in that call. If you don't answer,
+  it's sent as a text message instead.
+- **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
+  your account and writes `.env` and the hook config for you.
+- **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
+  git-ignored together with session files, model caches, audio and the local hook config.
+
+## Requirements
+
+- Python 3.10+
+- [FFmpeg](https://ffmpeg.org/) on `PATH`
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and logged in (`claude` CLI)
+- A **second Telegram account** for the bot (a userbot is a regular user account, not a BotFather bot: bots
+  can't take part in 1:1 calls)
+
+## Installation
+
+```bash
+git clone https://github.com/<you>/tg-claude-assistant.git
+cd tg-claude-assistant
+python -m venv .venv
+# Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## Setup
+
+```bash
+python setup.py
+```
+
+The wizard asks for:
+
+1. **The userbot's phone number.** Telegram sends a code *to the userbot account* (as a Telegram message) to log into
+   my.telegram.org, and the wizard reads your `api_id`/`api_hash` there. It creates an app if needed. If that fails
+   (it sometimes does on VPNs or fresh accounts), paste them manually from https://my.telegram.org → *API development
+   tools*.
+2. **The Telegram login code** (a second code) and your 2FA password, if you have one, to create the userbot session.
+3. **Your main account**, as `@username` (recommended) or numeric id.
+4. **The language**, which sets the voice, recognition language and phrases. It also asks for the Whisper model size
+   and the path to `claude`.
+5. Whether to install the **Stop hook** into `.claude/settings.local.json`.
+
+Everything is saved to `.env`. See [`.env.example`](.env.example) for all options (VAD sensitivity, timeouts, voice,
+Whisper device, etc.).
+
+> Make sure your main account's *Privacy → Calls* settings allow calls from the userbot (e.g. add it to contacts).
+
+## Running
+
+```bash
+python -m assistant
+```
+
+Keep it running. Call the userbot from your main account: it answers, greets you, and you talk. Pause about a second
+after you finish speaking and Claude answers. Hang up any time. The bot also hangs up after `CALL_IDLE_TIMEOUT`
+seconds of silence.
+
+Manual test of an outgoing call:
+
+```bash
+python -m assistant --announce "Hello from your assistant"
+```
+
+## The Stop hook
+
+`setup.py` writes `.claude/settings.local.json` (git-ignored, contains absolute paths).
+[`.claude/settings.example.json`](.claude/settings.example.json) is the template if you want to configure it by
+hand:
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command",
+      "command": "\"/path/to/.venv/bin/python\" \"/path/to/hooks/stop_call.py\"", "timeout": 30 }] }]
+  }
+}
+```
+
+How it behaves:
+
+- The hook returns immediately. It passes the final message to the running assistant over localhost (authenticated
+  with `IPC_TOKEN`). If the assistant isn't running, it starts a one-shot caller in the background.
+- Turns that came from your voice calls don't trigger callbacks. The assistant marks its own `claude` processes with
+  `TG_ASSISTANT_INTERNAL=1`.
+- Set `ANNOUNCE_MIN_TASK_SECONDS` to be called only about longer tasks, and `ANNOUNCE_SUMMARIZE=true` to have Claude
+  (haiku) condense the report for speech.
+- The hook only fires for Claude sessions in **this** directory. To get calls from any project, put the same hook in
+  `~/.claude/settings.json`.
+
+## Configuration notes
+
+| Setting | Notes |
+|---|---|
+| `CLAUDE_WORKDIR` | Directory whose most recent Claude conversation is continued. Defaults to this project. |
+| `WHISPER_MODEL` | `small` is a good CPU default. Use `medium`/`large-v3`/`turbo` on a GPU. |
+| `WHISPER_DEVICE` | `auto` tries CUDA, then falls back to CPU. For CUDA run `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`; the DLLs are picked up automatically on Windows. |
+| `WHISPER_COMPUTE_TYPE` | On GTX 10xx/16xx (no tensor cores) use `int8_float32`: about 5x faster than the `float16` default there. |
+| `TTS_ENGINE` | `edge` uses online Microsoft voices: best quality, about 1 s per phrase, and the service sometimes rate-limits. `piper` uses local voices: about 0.15 s per phrase and works offline. If `PIPER_VOICE` is set, Piper also takes over automatically when edge-tts fails. |
+| `TTS_VOICE` / `PIPER_VOICE` | Voice for each engine: run `edge-tts --list-voices`, or see [Piper voices](https://huggingface.co/rhasspy/piper-voices). Piper voices download on first use. |
+| `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |
+| `VAD_THRESHOLD` | Raise it if background noise triggers replies, lower it if you aren't heard. |
+
+## Security
+
+- **Never commit** `.env`, `sessions/` or `*.session`. A session file is a full login to the userbot account. All
+  of these are in `.gitignore`.
+- `claude` runs with `--dangerously-skip-permissions`, which means **anyone who can talk to Claude through this bot
+  can run commands on your machine**. That's why only `OWNER_ID` is answered. Keep your main Telegram account secure
+  (2FA) and consider pointing `CLAUDE_WORKDIR` at a sandboxed directory.
+- The IPC server listens on `127.0.0.1` only and requires the random `IPC_TOKEN`.
+- Userbots are allowed by Telegram's terms only if they don't spam or abuse the API. Use a personal account you
+  control.
+
+## Project layout
+
+```
+assistant/
+  app.py            Telegram client, call routing, IPC server
+  call_session.py   one live call: VAD → STT → Claude → TTS
+  claude_bridge.py  claude -p --continue wrapper
+  stt.py / tts.py   faster-whisper / edge-tts
+  config.py         settings from .env
+hooks/stop_call.py  Claude Code Stop hook
+setup.py            interactive setup wizard
+```
+
+## Tech
+
+[Kurigram](https://github.com/KurimuzonAkuma/pyrogram) (maintained Pyrogram fork) ·
+[py-tgcalls](https://github.com/pytgcalls/pytgcalls) ·
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) ·
+[edge-tts](https://github.com/rany2/edge-tts)
+
+## License
+
+MIT

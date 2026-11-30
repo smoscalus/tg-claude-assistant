@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/ABSOLUTE/PATH/TO/tg-claude-assistant/.venv/bin/python\" \"/ABSOLUTE/PATH/TO/tg-claude-assistant/hooks/stop_call.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

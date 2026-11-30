@@ -1,0 +1,41 @@
+# ---- Secrets & personal data (NEVER commit) ----
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+sessions/
+.claude/settings.local.json
+.setup_input/
+
+# ---- Model caches ----
+models/
+.cache/
+huggingface/
+
+# ---- Temporary audio & runtime files ----
+tmp/
+*.mp3
+*.wav
+*.ogg
+*.opus
+*.pcm
+*.raw
+logs/
+*.log
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+dist/
+
+# ---- Editors / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

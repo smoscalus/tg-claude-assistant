@@ -1,0 +1,204 @@
+"""Bridge to Claude Code.
+
+During a call we keep ONE `claude -p --continue` process alive in stream-json
+mode and feed it each spoken turn. That avoids paying the CLI start-up cost
+(several seconds) on every phrase, and lets us speak the reply sentence by
+sentence while Claude is still writing it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from collections.abc import AsyncIterator
+
+from .config import INTERNAL_ENV_FLAG, Config
+
+log = logging.getLogger(__name__)
+
+# End of a sentence: punctuation followed by whitespace.
+_SENTENCE_END = re.compile(r"[.!?…]+[\"»)]*\s+")
+_MIN_SENTENCE = 15  # don't send tiny fragments ("Да.") to TTS on their own
+
+
+def _env() -> dict[str, str]:
+    env = os.environ.copy()
+    env[INTERNAL_ENV_FLAG] = "1"  # tells our Stop hook to stay quiet
+    return env
+
+
+class ClaudeSession:
+    """A persistent Claude Code conversation for the duration of one call."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.proc: asyncio.subprocess.Process | None = None
+        self._stderr: collections.deque[str] = collections.deque(maxlen=50)
+        self._continue = True
+        self._lock = asyncio.Lock()
+        self._start_lock = asyncio.Lock()
+
+    def _args(self) -> list[str]:
+        args = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--dangerously-skip-permissions",
+            "--append-system-prompt", self.cfg.voice_prompt,
+        ]
+        if self.cfg.claude_model:
+            args += ["--model", self.cfg.claude_model]
+        if self._continue:
+            args.append("--continue")
+        return args
+
+    async def start(self) -> None:
+        async with self._start_lock:
+            await self._start()
+
+    async def _start(self) -> None:
+        if self.proc and self.proc.returncode is None:
+            return
+        self._stderr.clear()
+        self.proc = await asyncio.create_subprocess_exec(
+            self.cfg.claude_bin,
+            *self._args(),
+            cwd=str(self.cfg.claude_workdir),
+            env=_env(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=32 * 1024 * 1024,  # stream-json lines can be large (tool results)
+        )
+        asyncio.create_task(self._drain_stderr(self.proc))
+        log.debug("Claude process started (pid %s, continue=%s)", self.proc.pid, self._continue)
+
+    async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr
+        async for line in proc.stderr:
+            self._stderr.append(line.decode("utf-8", "replace").rstrip())
+
+    async def close(self) -> None:
+        proc, self.proc = self.proc, None
+        if not proc or proc.returncode is not None:
+            return
+        try:
+            proc.stdin.close()  # type: ignore[union-attr]
+            await asyncio.wait_for(proc.wait(), timeout=10)
+        except (asyncio.TimeoutError, OSError):
+            proc.kill()
+            await proc.wait()
+
+    async def stream(self, text: str) -> AsyncIterator[str]:
+        """Send one user turn; yield the reply sentence by sentence."""
+        async with self._lock:
+            for attempt in range(2):
+                await self.start()
+                assert self.proc and self.proc.stdin and self.proc.stdout
+                log.info("-> Claude: %s", text)
+                message = {"type": "user", "message": {"role": "user", "content": text}}
+                try:
+                    self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+                    await self.proc.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass  # the process died; handled below
+
+                started, buf, spoken = time.monotonic(), "", []
+                deadline = started + self.cfg.claude_timeout
+                finished = False
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        await self.close()
+                        raise asyncio.TimeoutError()
+                    line = await asyncio.wait_for(self.proc.stdout.readline(), timeout=remaining)
+                    if not line:
+                        break  # process exited
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    kind = event.get("type")
+                    if kind == "stream_event":
+                        ev = event.get("event", {})
+                        if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
+                            buf += ev["delta"].get("text", "")
+                            while (cut := self._sentence_cut(buf)) is not None:
+                                sentence, buf = buf[:cut].strip(), buf[cut:]
+                                if not spoken:
+                                    log.info("First words after %.1fs", time.monotonic() - started)
+                                spoken.append(sentence)
+                                yield sentence
+                        elif ev.get("type") == "content_block_stop" and buf.strip():
+                            # A text block ended (e.g. before a tool call): say it now.
+                            spoken.append(buf.strip())
+                            yield buf.strip()
+                            buf = ""
+                    elif kind == "result":
+                        if buf.strip():
+                            spoken.append(buf.strip())
+                            yield buf.strip()
+                        if event.get("is_error"):
+                            log.error("Claude reported an error: %s", event.get("result"))
+                        log.info("<- Claude (%.1fs): %s", time.monotonic() - started, " ".join(spoken))
+                        finished = True
+                        break
+                if finished:
+                    return
+
+                # The process ended without a result.
+                await self.proc.wait()
+                err = "\n".join(self._stderr)
+                self.proc = None
+                if attempt == 0 and not spoken and "no conversation" in err.lower():
+                    log.info("No conversation to continue yet; starting a new one")
+                    self._continue = False
+                    continue
+                if attempt == 0 and not spoken:
+                    log.warning("Claude process exited (%s); restarting", err[-300:] or "no output")
+                    continue
+                raise RuntimeError(err[-300:] or "Claude exited unexpectedly")
+
+    @staticmethod
+    def _sentence_cut(buf: str) -> int | None:
+        for m in _SENTENCE_END.finditer(buf):
+            if m.end() >= _MIN_SENTENCE:
+                return m.end()
+        return None
+
+
+async def summarize_for_speech(cfg: Config, text: str) -> str:
+    """Condense a task report for reading aloud.
+
+    Runs in a throwaway directory without --continue so it never becomes the
+    "most recent conversation" of the real working directory.
+    """
+    prompt = (
+        "Rewrite the following report of a finished coding task as a short "
+        "spoken summary of two or three sentences, in the same language as "
+        "the report. Plain text only, no markdown, no paths, no code.\n\n" + text
+    )
+    with tempfile.TemporaryDirectory(prefix="tgca_") as tmp:
+        proc = await asyncio.create_subprocess_exec(
+            cfg.claude_bin, "-p", "--model", "haiku", "--output-format", "text",
+            cwd=tmp, env=_env(),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), timeout=120)
+        except asyncio.TimeoutError:
+            proc.kill()
+            return text
+    result = out.decode("utf-8", "replace").strip()
+    if proc.returncode != 0 or not result:
+        log.warning("Summarization failed (%s), reading the original text", err.decode("utf-8", "replace")[-200:])
+        return text
+    return result
