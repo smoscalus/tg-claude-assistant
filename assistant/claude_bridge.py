@@ -43,6 +43,8 @@ class ClaudeSession:
         self._continue = True
         self._lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
+        self._interrupts = 0
+        self.interrupted = False  # the last turn was paused by interrupt()
 
     def _args(self) -> list[str]:
         args = [
@@ -86,6 +88,27 @@ class ClaudeSession:
         async for line in proc.stderr:
             self._stderr.append(line.decode("utf-8", "replace").rstrip())
 
+    async def interrupt(self) -> bool:
+        """Pause: stop the current turn at once, keeping the conversation.
+
+        The in-flight stream() then finishes with what was said so far, and
+        the next message (e.g. "continue") picks up from there.
+        """
+        proc = self.proc
+        if not proc or proc.returncode is not None or not proc.stdin:
+            return False
+        self._interrupts += 1
+        request = {"type": "control_request", "request_id": f"interrupt-{self._interrupts}",
+                   "request": {"subtype": "interrupt"}}
+        try:
+            proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+        self.interrupted = True
+        log.info("Claude's current task paused")
+        return True
+
     async def close(self) -> None:
         proc, self.proc = self.proc, None
         if not proc or proc.returncode is not None:
@@ -103,6 +126,7 @@ class ClaudeSession:
             for attempt in range(2):
                 await self.start()
                 assert self.proc and self.proc.stdin and self.proc.stdout
+                self.interrupted = False
                 log.info("-> Claude: %s", text)
                 message = {"type": "user", "message": {"role": "user", "content": text}}
                 try:
@@ -146,7 +170,9 @@ class ClaudeSession:
                         if buf.strip():
                             spoken.append(buf.strip())
                             yield buf.strip()
-                        if event.get("is_error"):
+                        if self.interrupted:
+                            log.info("Claude's turn ended by the pause")
+                        elif event.get("is_error"):
                             log.error("Claude reported an error: %s", event.get("result"))
                         log.info("<- Claude (%.1fs): %s", time.monotonic() - started, " ".join(spoken))
                         finished = True

@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import subprocess
+from datetime import datetime
 
 from pyrogram import Client
 from pytgcalls import PyTgCalls, filters
@@ -15,6 +16,7 @@ from pytgcalls.types import ChatUpdate, Direction, StreamEnded, StreamFrames
 from .call_session import CALL_RATE, CallSession
 from .claude_bridge import summarize_for_speech
 from .config import Config
+from .outages import PROVIDERS, Outage, OutageWatcher
 from .stt import SpeechToText
 from .tts import TextToSpeech, clean_for_speech, truncate
 
@@ -39,6 +41,7 @@ class Assistant:
         self.stt = SpeechToText(cfg)
         self.tts = TextToSpeech(cfg)
         self.session: CallSession | None = None
+        self.detached: set[CallSession] = set()  # ended calls whose Claude task is still running
         self.silence_path = cfg.tmp_dir / "silence.mp3"
         self._idle = asyncio.Event()
         self._idle.set()
@@ -76,8 +79,8 @@ class Assistant:
                     session.feed(frame.frame)
 
     # ---------------------------------------------------------------- sessions
-    def _start_session(self, outgoing: bool, first_text: str | None) -> CallSession:
-        session = CallSession(self, self.cfg.owner_id, outgoing, first_text)
+    def _start_session(self, outgoing: bool, first_text: str | None, context: str | None = None) -> CallSession:
+        session = CallSession(self, self.cfg.owner_id, outgoing, first_text, context)
         self.session = session
         self._idle.clear()
         session.task = asyncio.create_task(session.run())
@@ -108,6 +111,50 @@ class Assistant:
             reason = type(session.connect_error).__name__ if session.connect_error else "no answer"
             log.info("Owner unreachable (%s); sending text instead", reason)
             await self.send_text(f"📞 {spoken}")
+
+    async def alert_outage(self, outage: Outage) -> None:
+        """Power goes off soon: pause Claude's work, call the owner, ask what to do."""
+        minutes = max(1, round((outage.start - datetime.now()).total_seconds() / 60))
+        start, end = f"{outage.start:%H:%M}", f"{outage.end:%H:%M}"
+        text = self.cfg.outage_warning_text.format(minutes=minutes, start=start, end=end)
+
+        # Pause Claude tasks that kept running after a call ended.
+        paused = False
+        for session in list(self.detached):
+            paused |= await session.claude.interrupt()
+
+        def context(task_paused: bool) -> str:
+            note = (" Your task in progress was paused because of this; resume it only if they ask."
+                    if task_paused else "")
+            return (
+                f"[Note: you just phoned the user to warn that the power goes off at {start} "
+                f"(in about {minutes} min) and should be back around {end}.{note} Help them decide "
+                "what to do before then, e.g. save or commit work in progress, shut the computer "
+                "down safely, or carry on. Keep it short.]"
+            )
+
+        if self.session:  # already on a call: interrupt and say it now
+            paused |= await self.session.urgent(text, context(paused or self.session.busy))
+            return
+        session = self._start_session(outgoing=True, first_text=text, context=context(paused))
+        await session.task
+        if not session.connected:
+            await self.send_text(f"⚡ {text}")
+
+    def _start_outage_watcher(self) -> None:
+        provider = self.cfg.outage_provider
+        if not provider:
+            return
+        if provider not in PROVIDERS:
+            log.error("Unknown OUTAGE_PROVIDER %r (known: %s)", provider, ", ".join(PROVIDERS))
+            return
+        if not self.cfg.outage_group:
+            log.error("OUTAGE_GROUP is not set; outage warnings are off")
+            return
+        self.outage_watcher = OutageWatcher(self.cfg, self.alert_outage)
+        asyncio.create_task(self.outage_watcher.run())
+        log.info("Watching outages (%s, group %s): warning %g min before",
+                 provider, self.cfg.outage_group, self.cfg.outage_warn_minutes)
 
     async def send_text(self, text: str) -> None:
         try:
@@ -206,6 +253,7 @@ class Assistant:
                 await self.announce(announce_text)
                 await self._idle.wait()
             else:
+                self._start_outage_watcher()
                 log.info("Ready. Call this account from your main account to talk to Claude.")
                 await asyncio.Event().wait()
         finally:

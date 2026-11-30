@@ -40,12 +40,17 @@ def to_whisper(pcm: np.ndarray) -> np.ndarray:
 
 
 class CallSession:
-    def __init__(self, app: "Assistant", chat_id: int, outgoing: bool, first_text: str | None):
+    def __init__(self, app: "Assistant", chat_id: int, outgoing: bool, first_text: str | None,
+                 context: str | None = None):
         self.app = app
         self.cfg = app.cfg
         self.chat_id = chat_id
         self.outgoing = outgoing
         self.first_text = first_text
+        # Background note for Claude, prepended to the owner's next phrase
+        # (e.g. "you called to warn about a power outage at 17:30").
+        self.context = context
+        self._drop_reply = False  # stop speaking the current reply (urgent message)
 
         self.queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
         self.play_done = asyncio.Event()
@@ -146,13 +151,17 @@ class CallSession:
         """
         pending: asyncio.Queue[tuple[str, asyncio.Task] | None] = asyncio.Queue()
         reply: list[str] = []
+        self._drop_reply = False
+        prompt = user_text
+        if self.context:
+            prompt, self.context = f"{self.context}\n\n{user_text}", None
 
         async def produce() -> None:
             try:
-                async for sentence in self.claude.stream(user_text):
+                async for sentence in self.claude.stream(prompt):
                     reply.append(sentence)
                     sentence = clean_for_speech(sentence)
-                    if sentence and not self.closed:
+                    if sentence and not self.closed and not self._drop_reply:
                         await pending.put((sentence, asyncio.create_task(self.app.tts.synthesize(sentence))))
             except asyncio.TimeoutError:
                 await self._queue_text(pending, "Sorry, Claude took too long to answer.")
@@ -165,6 +174,9 @@ class CallSession:
         async def consume() -> None:
             while (item := await pending.get()) is not None:
                 sentence, synth = item
+                if self._drop_reply:
+                    synth.cancel()
+                    continue
                 try:
                     path = await synth
                 except Exception as e:  # noqa: BLE001
@@ -179,9 +191,27 @@ class CallSession:
         finally:
             self.busy = False
         if self.closed:
-            # The owner hung up while Claude was working: it kept going, now report back.
+            # The owner hung up while Claude was working: it kept going, now report back
+            # (unless it was paused, e.g. for a power-outage warning).
+            self.app.detached.discard(self)
             await self.claude.close()
-            await self.app.report_after_hangup(" ".join(reply), time.monotonic() - self.ended_at)
+            if not self.claude.interrupted:
+                await self.app.report_after_hangup(" ".join(reply), time.monotonic() - self.ended_at)
+
+    async def urgent(self, text: str, context: str | None = None) -> bool:
+        """Say something right now: pause Claude's current task and cut its reply short.
+
+        Returns True if a running task was paused.
+        """
+        paused = False
+        if self.busy:
+            self._drop_reply = True
+            paused = await self.claude.interrupt()
+            self.play_done.set()  # stop waiting on the sentence being played
+        if context:
+            self.context = context
+        self.queue.put_nowait(("announce", text))
+        return paused
 
     async def _queue_text(self, pending: asyncio.Queue, text: str) -> None:
         await pending.put((text, asyncio.create_task(self.app.tts.synthesize(text))))
@@ -251,6 +281,7 @@ class CallSession:
         if self.busy:
             # Let Claude finish the current task; respond() reports the result.
             log.info("Call ended while Claude is working; it will finish and report back")
+            self.app.detached.add(self)
         else:
             asyncio.create_task(self.claude.close())
         if hang_up:

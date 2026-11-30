@@ -123,6 +123,7 @@ class Config:
     piper_voice: str
     tts_rate: str
     tts_pitch: str
+    tts_speed: float
 
     greeting_text: str
     announce_prefix: str
@@ -137,6 +138,14 @@ class Config:
     announce_min_task_seconds: float
     announce_max_chars: int
     announce_summarize: bool
+
+    outage_provider: str
+    outage_url: str
+    outage_group: str
+    outage_warn_minutes: float
+    outage_poll_minutes: float
+    outage_maybe_is_off: bool
+    outage_warning_text: str
 
     ipc_host: str
     ipc_port: int
@@ -203,6 +212,7 @@ def load_config(require_telegram: bool = True) -> Config:
         piper_voice=_get("PIPER_VOICE"),
         tts_rate=_get("TTS_RATE", "+0%"),
         tts_pitch=_get("TTS_PITCH", "+0Hz"),
+        tts_speed=float(_get("TTS_SPEED", "1.0")),
         greeting_text=_get("GREETING_TEXT", ""),
         announce_prefix=_get("ANNOUNCE_PREFIX", ""),
         call_idle_timeout=float(_get("CALL_IDLE_TIMEOUT", "120")),
@@ -211,6 +221,15 @@ def load_config(require_telegram: bool = True) -> Config:
         vad_threshold=float(_get("VAD_THRESHOLD", "500")),
         vad_end_silence=float(_get("VAD_END_SILENCE", "0.9")),
         vad_min_speech=float(_get("VAD_MIN_SPEECH", "0.4")),
+        outage_provider=_get("OUTAGE_PROVIDER").lower(),
+        outage_url=_get("OUTAGE_URL"),
+        outage_group=_get("OUTAGE_GROUP"),
+        outage_warn_minutes=float(_get("OUTAGE_WARN_MINUTES", "5")),
+        outage_poll_minutes=float(_get("OUTAGE_POLL_MINUTES", "10")),
+        outage_maybe_is_off=_bool("OUTAGE_MAYBE_IS_OFF", False),
+        outage_warning_text=_get(
+            "OUTAGE_WARNING_TEXT", "Heads up! The power goes off in {minutes} minutes, until {end}. What should I do?"
+        ),
         announce_enabled=_bool("ANNOUNCE_ENABLED", True),
         announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),
         announce_max_chars=int(_get("ANNOUNCE_MAX_CHARS", "700")),

@@ -87,9 +87,12 @@ class PiperTTS:
             log.info("Piper voice %s loaded", self.cfg.piper_voice)
 
     def _synthesize(self, text: str, out: Path) -> None:
+        from piper import SynthesisConfig
+
         self.load()
+        config = SynthesisConfig(length_scale=1.0 / max(self.cfg.tts_speed, 0.1))
         with wave.open(str(out), "wb") as w:
-            self._voice.synthesize_wav(text, w)
+            self._voice.synthesize_wav(text, w, syn_config=config)
 
     async def synthesize(self, text: str) -> Path:
         out = self.cfg.tmp_dir / f"tts_{uuid.uuid4().hex}.wav"
@@ -141,9 +144,10 @@ class TextToSpeech:
         out = self.cfg.tmp_dir / f"tts_{uuid.uuid4().hex}.mp3"
         for attempt in range(attempts):
             try:
-                communicate = edge_tts.Communicate(
-                    text, self.cfg.tts_voice, rate=self.cfg.tts_rate, pitch=self.cfg.tts_pitch
-                )
+                rate = self.cfg.tts_rate
+                if rate in ("", "+0%") and self.cfg.tts_speed != 1.0:
+                    rate = f"{round((self.cfg.tts_speed - 1) * 100):+d}%"
+                communicate = edge_tts.Communicate(text, self.cfg.tts_voice, rate=rate, pitch=self.cfg.tts_pitch)
                 await asyncio.wait_for(communicate.save(str(out)), timeout=self.EDGE_TIMEOUT)
                 return out
             except Exception as e:  # noqa: BLE001 - the service occasionally drops connections

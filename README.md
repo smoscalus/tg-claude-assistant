@@ -25,6 +25,9 @@ out the result.
   it calls you back with the result. A quick reply arrives as a text message instead.
 - **Safe power commands.** Shutdown, restart, sleep and similar commands need a spoken "yes" first. They then run with
   a delay (`POWER_ACTION_DELAY`), so you can still say "cancel".
+- **Power-outage warnings.** The assistant watches your utility's hourly outage schedule and calls you a few minutes
+  before the power goes off. Claude tasks started from a call are paused, so you can decide what to do: save or commit
+  work, shut the computer down, or carry on. If you don't answer, you get a text message.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
 - **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
@@ -128,6 +131,31 @@ How it behaves:
 | `POWER_ACTION_RULES` / `POWER_ACTION_DELAY` | Voice confirmation and a delay for shutdown, restart and sleep. Set `POWER_ACTION_RULES=false` to turn the rules off. |
 | `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |
 | `VAD_THRESHOLD` | Raise it if background noise triggers replies, lower it if you aren't heard. |
+
+## Power-outage warnings
+
+Set `OUTAGE_PROVIDER` and `OUTAGE_GROUP` in `.env`:
+
+```ini
+OUTAGE_PROVIDER=oblenergo_cv   # Chernivtsioblenergo, https://oblenergo.cv.ua/shutdowns/
+OUTAGE_GROUP=10
+OUTAGE_WARN_MINUTES=5
+```
+
+The schedule is re-read every `OUTAGE_POLL_MINUTES`, and changes appear in the log. Times are your computer's local
+time.
+
+- `OUTAGE_WARN_MINUTES` before an outage, the assistant pauses any Claude task started from a call. This uses Claude
+  Code's interrupt, which keeps the conversation, so "carry on" resumes it.
+- It then calls you and plays `OUTAGE_WARNING_TEXT`. If you're already on a call, it cuts in straight away.
+- Claude knows why it called, so "save everything" or "shut the computer down" just works. Power actions still need
+  your spoken "yes" and run with a delay.
+
+The pause only covers work started through the assistant. A Claude session you're running yourself in an IDE or
+terminal is a separate process and is not paused.
+
+**Other utilities:** a provider is a single function that turns the page's HTML into a list of outages. See
+`parse_oblenergo_cv` in [`assistant/outages.py`](assistant/outages.py) and add yours to `PROVIDERS`. PRs welcome.
 
 ## Where the conversation lives
 
