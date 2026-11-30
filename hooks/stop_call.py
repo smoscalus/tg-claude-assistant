@@ -89,6 +89,9 @@ def main() -> int:
     cfg = load_config(require_telegram=False)
     if not cfg.announce_enabled:
         return 0
+    project = data.get("cwd") or os.getcwd()
+    if not cfg.announces_for(project):
+        return 0  # calls are off for this project (see ANNOUNCE_PROJECTS)
 
     text_from_transcript, started = read_transcript(data.get("transcript_path"))
     text = (data.get("last_assistant_message") or text_from_transcript or "").strip()

@@ -60,6 +60,11 @@ def power_rules(delay: int) -> str:
     )
 
 
+def parse_projects(value: str) -> list[Path]:
+    """ANNOUNCE_PROJECTS: folders separated by ';' (paths may contain ':')."""
+    return [Path(p.strip()).expanduser().resolve() for p in value.split(";") if p.strip()]
+
+
 def _get(key: str, default: str = "") -> str:
     value = os.getenv(key)
     return default if value is None or value.strip() == "" else value.strip()
@@ -138,6 +143,7 @@ class Config:
     announce_min_task_seconds: float
     announce_max_chars: int
     announce_summarize: bool
+    announce_projects: list[Path]
 
     outage_provider: str
     outage_url: str
@@ -153,6 +159,21 @@ class Config:
 
     log_level: str
     tmp_dir: Path
+
+    def announces_for(self, project_dir: str | Path) -> bool:
+        """Should a finished task in this project trigger a call?
+
+        Empty ANNOUNCE_PROJECTS = every project where the hook is installed.
+        Otherwise only the listed folders (and their subfolders).
+        """
+        if not self.announce_projects:
+            return True
+        here = os.path.normcase(str(Path(project_dir).resolve()))
+        for p in self.announce_projects:
+            root = os.path.normcase(str(p))
+            if here == root or here.startswith(root.rstrip("\\/") + os.sep):
+                return True
+        return False
 
     @property
     def owner_peer(self) -> int | str:
@@ -230,6 +251,7 @@ def load_config(require_telegram: bool = True) -> Config:
         outage_warning_text=_get(
             "OUTAGE_WARNING_TEXT", "Heads up! The power goes off in {minutes} minutes, until {end}. What should I do?"
         ),
+        announce_projects=parse_projects(_get("ANNOUNCE_PROJECTS")),
         announce_enabled=_bool("ANNOUNCE_ENABLED", True),
         announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),
         announce_max_chars=int(_get("ANNOUNCE_MAX_CHARS", "700")),

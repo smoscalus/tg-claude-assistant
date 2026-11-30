@@ -118,6 +118,18 @@ hand:
 }
 ```
 
+**Choosing which projects call you:** install the hook once for all projects, then switch calls on per project:
+
+```bash
+python scripts/projects.py add                 # this folder (or: add D:\code\my-app)
+python scripts/projects.py remove D:\code\old
+python scripts/projects.py list
+```
+
+`add` installs the hook in `~/.claude/settings.json` the first time. A backup of that file is saved next to it, and
+the project-only copy is removed so the hook doesn't fire twice. Projects that aren't on the list stay silent. An empty
+list means every project.
+
 How it behaves:
 
 - The hook returns immediately. It passes the final message to the running assistant over localhost (authenticated
