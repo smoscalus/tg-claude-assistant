@@ -37,7 +37,7 @@ out the result.
 ## Installation
 
 ```bash
-git clone https://github.com/<you>/tg-claude-assistant.git
+git clone https://github.com/smoscalus/tg-claude-assistant.git
 cd tg-claude-assistant
 python -m venv .venv
 # Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
