@@ -1,6 +1,6 @@
 """Tiny JSON stores shared by the CLI tools (scripts/) and the running assistant.
 
-Reminders and watches live in `data/*.json` (git-ignored). A lock file keeps
+Reminders, watches, the outbox etc. live in `data/*.json` (git-ignored). A lock file keeps
 a CLI write and the assistant's update from overwriting each other.
 """
 
@@ -22,6 +22,8 @@ WATCHES = DATA_DIR / "watches.json"
 PROJECTS = DATA_DIR / "projects.json"   # orchestrator: name -> folder
 WORKERS = DATA_DIR / "workers.json"     # orchestrator: background Claude workers
 WORKER_LOGS = DATA_DIR / "workers"
+OUTBOX = DATA_DIR / "outbox.json"      # messages/files for the owner (scripts/notify.py)
+OUTBOX_FILES = DATA_DIR / "outbox"     # copies of queued files
 
 
 @contextmanager

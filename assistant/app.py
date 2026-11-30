@@ -10,6 +10,8 @@ import subprocess
 from datetime import datetime
 
 from pyrogram import Client
+from pyrogram.enums import ParseMode
+from pyrogram.types import LinkPreviewOptions
 from pytgcalls import PyTgCalls, filters
 from pytgcalls.types import ChatUpdate, Direction, StreamEnded, StreamFrames
 
@@ -17,6 +19,7 @@ from .call_session import CALL_RATE, CallSession
 from .claude_bridge import summarize_for_speech
 from .config import Config
 from .outages import PROVIDERS, Outage, OutageWatcher
+from .outbox import Outbox
 from .stt import SpeechToText
 from .tts import TextToSpeech, clean_for_speech, truncate
 from .watchdog import Watchdog
@@ -47,6 +50,7 @@ class Assistant:
         self.silence_path = cfg.tmp_dir / "silence.mp3"
         self._idle = asyncio.Event()
         self._idle.set()
+        self.outbox = Outbox(self._outbox_text, self._outbox_file)
         self._register_handlers()
 
     # ---------------------------------------------------------------- handlers
@@ -183,6 +187,15 @@ class Assistant:
         except Exception as e:  # noqa: BLE001
             log.error("Could not send message to the owner: %s", e)
 
+    async def _outbox_text(self, text: str) -> None:
+        # Plain text: reports often contain *, _ or <> that must not be parsed as markup.
+        await self.client.send_message(self.cfg.owner_peer, text, parse_mode=ParseMode.DISABLED,
+                                       link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+    async def _outbox_file(self, path: str, caption: str) -> None:
+        await self.client.send_document(self.cfg.owner_peer, path, caption=caption, force_document=True,
+                                        parse_mode=ParseMode.DISABLED)
+
     async def report_after_hangup(self, reply: str, finished_after: float) -> None:
         """Claude finished a turn after the owner hung up.
 
@@ -214,6 +227,9 @@ class Assistant:
                 self._restart_requested = True
                 log.info("Restart requested; will restart when idle")
                 response = {"ok": True, "in_call": self.session is not None}
+            elif req.get("action") == "outbox":  # scripts/notify.py queued something
+                self.outbox.wake.set()
+                response = {"ok": True}
             elif req.get("action") == "announce":
                 asyncio.create_task(self.announce(str(req.get("text", ""))))
                 response = {"ok": True}
@@ -284,6 +300,7 @@ class Assistant:
             else:
                 self._start_outage_watcher()
                 Watchdog(self.cfg, self.notify).start()
+                asyncio.create_task(self.outbox.run())
                 log.info("Ready. Call this account from your main account to talk to Claude.")
                 while not (self._restart_requested and not self.session and not self.detached):
                     await asyncio.sleep(3)

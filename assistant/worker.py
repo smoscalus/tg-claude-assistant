@@ -17,14 +17,16 @@ import sys
 from datetime import datetime
 
 from . import ipc, store
-from .config import INTERNAL_ENV_FLAG, load_config
+from .config import INTERNAL_ENV_FLAG, load_config, notify_prompt
 
 WORKER_PROMPT = (
     "You are a worker agent started by the user's voice assistant (the orchestrator). "
     "Work autonomously on the task in this project; only stop to ask if you are truly blocked. "
     "Finish with a short plain-language summary: what you did, what is left, and anything "
-    "the user has to decide."
-)
+    "the user has to decide.\n"
+    "The user will hear that summary by phone. To send something better read than heard "
+    "(a test report, a log, a list), message them in Telegram:\n"
+) + notify_prompt()
 
 
 def _get(worker_id: str) -> dict:

@@ -202,6 +202,22 @@ Reminders and watches are stored in `data/` (git-ignored), so they survive resta
 the computer was off is delivered as soon as the assistant starts again. If you don't pick up, the reminder arrives as
 a Telegram message. Low disk space is checked every 5 minutes (`DISK_MIN_FREE_GB`).
 
+## Telegram messages and files from scripts
+
+Anything that's better read than heard (a test report, a log, a link) can be sent to you in Telegram. Voice Claude, the
+orchestrator and workers know this command. You can use it from your own scripts too:
+
+```bash
+python scripts/notify.py text "Tests passed: 42/42"
+python scripts/notify.py text - < long_log.txt                 # from stdin; long text is split into several messages
+python scripts/notify.py file TEST_REPORT.md "Test report"      # sent as a document
+python scripts/notify.py list | remove ID
+```
+
+The Telegram session belongs to the running assistant, so the script only queues the message in `data/outbox.json`
+(files are copied to `data/outbox/`), and the assistant sends it within seconds. If the assistant isn't running, the
+message is sent when it starts.
+
 ## Orchestrator mode
 
 Turn the voice Claude into a dispatcher. Instead of coding itself, it starts **workers**: background Claude Code agents,

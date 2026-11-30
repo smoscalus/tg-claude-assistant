@@ -42,29 +42,44 @@ def mascot_persona(name: str) -> str:
     )
 
 
-def tools_prompt() -> str:
-    """Tell voice-Claude how to set reminders and watches (paths filled in at runtime)."""
+def script_cmd(name: str) -> str:
+    """Shell command that runs scripts/<name> with the project's Python."""
     venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     py = (venv if venv.exists() else Path(sys.executable)).as_posix()
-    remind = f'"{py}" "{(PROJECT_ROOT / "scripts" / "remind.py").as_posix()}"'
-    watch = f'"{py}" "{(PROJECT_ROOT / "scripts" / "watch.py").as_posix()}"'
+    return f'"{py}" "{(PROJECT_ROOT / "scripts" / name).as_posix()}"'
+
+
+def notify_prompt() -> str:
+    """How any Claude (voice, orchestrator, worker) can message the owner in Telegram."""
+    notify = script_cmd("notify.py")
     return (
-        "\n\nPhone-call tools (run them with your shell tool; the assistant will phone the user):\n"
+        f"- Telegram message to the user: {notify} text \"message\"  (long text: {notify} text - "
+        f"and pipe it on stdin; it is split automatically). Send a file as a document: {notify} file "
+        "PATH \"caption\". Use it for things better read than heard: reports (e.g. TEST_REPORT.md), "
+        "logs, links, code, lists. Plain text, no markdown.\n"
+    )
+
+
+def tools_prompt() -> str:
+    """Tell voice-Claude about reminders, watches and Telegram messages (paths filled in at runtime)."""
+    remind = script_cmd("remind.py")
+    watch = script_cmd("watch.py")
+    return (
+        "\n\nTools (run them with your shell tool; for reminders and watches the assistant phones the user):\n"
         f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or just HH:MM). "
         f"List: {remind} list. Cancel: {remind} remove ID. Write the text the way it should be "
         "said to the user. Check the current time with the shell if you need it.\n"
         f"- Call when a program finishes: {watch} process NAME_OR_PID \"what it is\". "
         f"Call when a download/file is complete: {watch} file PATH \"what it is\". "
         f"List: {watch} list. Cancel: {watch} remove ID.\n"
-        "Confirm briefly what you scheduled."
+        + notify_prompt()
+        + "Confirm briefly what you scheduled or sent."
     )
 
 
 def orchestrator_prompt() -> str:
     """Tell voice-Claude how to run workers in the user's projects."""
-    venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    py = (venv if venv.exists() else Path(sys.executable)).as_posix()
-    agents = f'"{py}" "{(PROJECT_ROOT / "scripts" / "agents.py").as_posix()}"'
+    agents = script_cmd("agents.py")
     return (
         "\n\nYou are also the ORCHESTRATOR of the user's projects. Don't do project work yourself in "
         "this conversation; delegate it to workers: background Claude Code agents, each in one project "
@@ -76,6 +91,8 @@ def orchestrator_prompt() -> str:
         f"- Check: {agents} status [ID] ; details: {agents} log ID\n"
         f"- Follow-up in the same worker conversation: {agents} tell ID \"message\"\n"
         f"- Stop: {agents} stop ID\n"
+        "Workers can send the user Telegram messages and files themselves (notify.py, see above); "
+        "ask for that in the task when a written result is useful, e.g. a test report.\n"
         "When a worker finishes, the assistant phones the user with its summary automatically. "
         "Tell the user briefly what you started; don't wait for workers to finish."
     )
