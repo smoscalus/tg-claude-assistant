@@ -54,6 +54,8 @@ class CallSession:
         self.task: asyncio.Task | None = None
         self.claude = ClaudeSession(app.cfg)
         self.connected = False
+        self.busy = False          # a Claude turn is in progress
+        self.ended_at = 0.0
         self.connect_error: Exception | None = None
 
         # VAD state
@@ -143,12 +145,14 @@ class CallSession:
         usually ready by the time the previous one finishes playing.
         """
         pending: asyncio.Queue[tuple[str, asyncio.Task] | None] = asyncio.Queue()
+        reply: list[str] = []
 
         async def produce() -> None:
             try:
                 async for sentence in self.claude.stream(user_text):
+                    reply.append(sentence)
                     sentence = clean_for_speech(sentence)
-                    if sentence:
+                    if sentence and not self.closed:
                         await pending.put((sentence, asyncio.create_task(self.app.tts.synthesize(sentence))))
             except asyncio.TimeoutError:
                 await self._queue_text(pending, "Sorry, Claude took too long to answer.")
@@ -169,7 +173,15 @@ class CallSession:
                 log.info("Speaking: %s", sentence)
                 await self._play_file(path, len(sentence))
 
-        await asyncio.gather(produce(), consume())
+        self.busy = True
+        try:
+            await asyncio.gather(produce(), consume())
+        finally:
+            self.busy = False
+        if self.closed:
+            # The owner hung up while Claude was working: it kept going, now report back.
+            await self.claude.close()
+            await self.app.report_after_hangup(" ".join(reply), time.monotonic() - self.ended_at)
 
     async def _queue_text(self, pending: asyncio.Queue, text: str) -> None:
         await pending.put((text, asyncio.create_task(self.app.tts.synthesize(text))))
@@ -233,9 +245,14 @@ class CallSession:
         if self.closed:
             return
         self.closed = True
+        self.ended_at = time.monotonic()
         self.listening = False
         self.play_done.set()
-        asyncio.create_task(self.claude.close())
+        if self.busy:
+            # Let Claude finish the current task; respond() reports the result.
+            log.info("Call ended while Claude is working; it will finish and report back")
+        else:
+            asyncio.create_task(self.claude.close())
         if hang_up:
             try:
                 await self.app.calls.leave_call(self.chat_id)
@@ -243,7 +260,7 @@ class CallSession:
                 pass
             except Exception as e:  # noqa: BLE001
                 log.debug("leave_call: %s", e)
-        if self.task and self.task is not asyncio.current_task():
+        if self.task and self.task is not asyncio.current_task() and not self.busy:
             self.task.cancel()
         self.app.on_session_closed(self)
         log.info("Call with %s finished", self.chat_id)

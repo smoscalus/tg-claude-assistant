@@ -107,10 +107,28 @@ class Assistant:
             # Missed / declined: leave the summary as a regular message instead.
             reason = type(session.connect_error).__name__ if session.connect_error else "no answer"
             log.info("Owner unreachable (%s); sending text instead", reason)
-            try:
-                await self.client.send_message(self.cfg.owner_peer, f"📞 {spoken}")
-            except Exception as e:  # noqa: BLE001
-                log.error("Could not send fallback message: %s", e)
+            await self.send_text(f"📞 {spoken}")
+
+    async def send_text(self, text: str) -> None:
+        try:
+            await self.client.send_message(self.cfg.owner_peer, text)
+        except Exception as e:  # noqa: BLE001
+            log.error("Could not send message to the owner: %s", e)
+
+    async def report_after_hangup(self, reply: str, finished_after: float) -> None:
+        """Claude finished a turn after the owner hung up.
+
+        A reply that arrived within a few seconds was just conversation
+        ("bye!"), so a text message is enough. A long one was real work:
+        call back and read the result.
+        """
+        if not reply.strip():
+            return
+        log.info("Claude finished %.0fs after hang-up", finished_after)
+        if finished_after < self.cfg.callback_min_seconds:
+            await self.send_text(reply)
+        else:
+            await self.announce(reply)
 
     # ---------------------------------------------------------------- IPC
     async def _handle_ipc(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

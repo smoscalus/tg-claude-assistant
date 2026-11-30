@@ -21,6 +21,10 @@ out the result.
 - **Outgoing calls.** A Claude Code `Stop` hook calls you when Claude finishes a task and reads a summary. You
   can keep talking afterwards. If you're already on a call, the summary is read in that call. If you don't answer,
   it's sent as a text message instead.
+- **Hang up any time.** If you hang up while Claude is working, it finishes the task anyway. If the task took a while,
+  it calls you back with the result. A quick reply arrives as a text message instead.
+- **Safe power commands.** Shutdown, restart, sleep and similar commands need a spoken "yes" first. They then run with
+  a delay (`POWER_ACTION_DELAY`), so you can still say "cancel".
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
 - **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
@@ -119,8 +123,20 @@ How it behaves:
 | `WHISPER_COMPUTE_TYPE` | On GTX 10xx/16xx (no tensor cores) use `int8_float32`: about 5x faster than the `float16` default there. |
 | `TTS_ENGINE` | `edge` uses online Microsoft voices: best quality, about 1 s per phrase, and the service sometimes rate-limits. `piper` uses local voices: about 0.15 s per phrase and works offline. If `PIPER_VOICE` is set, Piper also takes over automatically when edge-tts fails. |
 | `TTS_VOICE` / `PIPER_VOICE` | Voice for each engine: run `edge-tts --list-voices`, or see [Piper voices](https://huggingface.co/rhasspy/piper-voices). Piper voices download on first use. |
+| `CALLBACK_MIN_SECONDS` | Hang up mid-task: a result that comes within this many seconds is sent as a text message, a later one gets a callback. |
+| `POWER_ACTION_RULES` / `POWER_ACTION_DELAY` | Voice confirmation and a delay for shutdown, restart and sleep. Set `POWER_ACTION_RULES=false` to turn the rules off. |
 | `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |
 | `VAD_THRESHOLD` | Raise it if background noise triggers replies, lower it if you aren't heard. |
+
+## Where the conversation lives
+
+Voice turns use `claude --continue`, so they join the **most recent Claude Code conversation in `CLAUDE_WORKDIR`**.
+Usually that's the one you last had open in your IDE or terminal. The transcript is a JSONL file in
+`~/.claude/projects/<folder-name-with-dashes>/<session-id>.jsonl`. To open it, run `claude --continue` (or
+`claude --resume` to pick from a list) in that folder. In the IDE extension, choose it from past conversations; reopen
+it to see turns added during a call. `logs/assistant.log` also keeps a readable log of every call.
+
+To keep calls separate from your IDE work, point `CLAUDE_WORKDIR` at a different folder.
 
 ## Security
 

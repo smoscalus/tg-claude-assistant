@@ -35,7 +35,7 @@ def clean_for_speech(text: str) -> str:
     text = re.sub(r"\s*\n+\s*", ". ", text)
     text = re.sub(r"\.(\s*\.)+", ".", text)
     text = re.sub(r"\s{2,}", " ", text)
-    text = text.strip()
+    text = re.sub(r"[\s:;,—–-]+$", "", text.strip())
     return text if not text or text[-1] in ".!?…" else text + "."
 
 

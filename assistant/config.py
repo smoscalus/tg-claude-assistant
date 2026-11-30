@@ -28,6 +28,25 @@ DEFAULT_VOICE_PROMPT = (
 )
 
 
+def power_rules(delay: int) -> str:
+    """Extra voice-prompt rules for shutdown/restart-style commands."""
+    if os.name == "nt":
+        cmds = (f"`shutdown /s /t {delay}` to shut down, `shutdown /r /t {delay}` to restart, "
+                "`shutdown /a` to cancel")
+    else:
+        minutes = max(1, round(delay / 60))
+        cmds = (f"`shutdown -h +{minutes}` to shut down, `shutdown -r +{minutes}` to restart, "
+                "`shutdown -c` to cancel")
+    return (
+        "\n\nPower actions (shut down, restart, sleep, hibernate, lock the screen, sign out): "
+        "speech recognition can mishear, so first ask the user to confirm out loud and act only "
+        "after an explicit yes. Then schedule the action with a delay of "
+        f"{delay} seconds instead of doing it instantly ({cmds}; use an equivalent delayed "
+        "approach for other power actions), tell the user when it will happen and that they can "
+        "say 'cancel'. If they ask to cancel, abort it immediately."
+    )
+
+
 def _get(key: str, default: str = "") -> str:
     value = os.getenv(key)
     return default if value is None or value.strip() == "" else value.strip()
@@ -93,6 +112,7 @@ class Config:
     greeting_text: str
     announce_prefix: str
     call_idle_timeout: float
+    callback_min_seconds: float
     outgoing_ring_timeout: int
     vad_threshold: float
     vad_end_silence: float
@@ -150,7 +170,8 @@ def load_config(require_telegram: bool = True) -> Config:
         claude_workdir=_path(_get("CLAUDE_WORKDIR", str(PROJECT_ROOT))),
         claude_timeout=int(_get("CLAUDE_TIMEOUT", "600")),
         claude_model=_get("CLAUDE_MODEL"),
-        voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT),
+        voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
+        + (power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""),
         whisper_model=_get("WHISPER_MODEL", "small"),
         whisper_device=_get("WHISPER_DEVICE", "auto"),
         whisper_compute_type=_get("WHISPER_COMPUTE_TYPE", "default"),
@@ -164,6 +185,7 @@ def load_config(require_telegram: bool = True) -> Config:
         greeting_text=_get("GREETING_TEXT", ""),
         announce_prefix=_get("ANNOUNCE_PREFIX", ""),
         call_idle_timeout=float(_get("CALL_IDLE_TIMEOUT", "120")),
+        callback_min_seconds=float(_get("CALLBACK_MIN_SECONDS", "10")),
         outgoing_ring_timeout=int(_get("OUTGOING_RING_TIMEOUT", "45")),
         vad_threshold=float(_get("VAD_THRESHOLD", "500")),
         vad_end_silence=float(_get("VAD_END_SILENCE", "0.9")),
