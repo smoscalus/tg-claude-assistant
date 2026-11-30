@@ -109,7 +109,9 @@ class OutageWatcher:
         self.on_warning = on_warning
         self.outages: list[Outage] = []
         self._warned: set[datetime] = set()
-        self._last_fetch = 0.0
+        # loop.time() is the system uptime on Windows, so start from -inf to
+        # fetch right away even when the computer has only just booted.
+        self._last_fetch = float("-inf")
         self._last_summary = ""
 
     async def refresh(self) -> None:
