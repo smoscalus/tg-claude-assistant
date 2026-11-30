@@ -42,3 +42,7 @@ Thumbs.db
 
 # ---- Reminders / watches (personal) ----
 data/
+
+# ---- Orchestrator workspace (only the instructions are shared) ----
+orchestrator/*
+!orchestrator/CLAUDE.md

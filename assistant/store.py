@@ -19,6 +19,9 @@ from .config import PROJECT_ROOT
 DATA_DIR = PROJECT_ROOT / "data"
 REMINDERS = DATA_DIR / "reminders.json"
 WATCHES = DATA_DIR / "watches.json"
+PROJECTS = DATA_DIR / "projects.json"   # orchestrator: name -> folder
+WORKERS = DATA_DIR / "workers.json"     # orchestrator: background Claude workers
+WORKER_LOGS = DATA_DIR / "workers"
 
 
 @contextmanager

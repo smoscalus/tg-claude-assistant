@@ -60,6 +60,27 @@ def tools_prompt() -> str:
     )
 
 
+def orchestrator_prompt() -> str:
+    """Tell voice-Claude how to run workers in the user's projects."""
+    venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    py = (venv if venv.exists() else Path(sys.executable)).as_posix()
+    agents = f'"{py}" "{(PROJECT_ROOT / "scripts" / "agents.py").as_posix()}"'
+    return (
+        "\n\nYou are also the ORCHESTRATOR of the user's projects. Don't do project work yourself in "
+        "this conversation; delegate it to workers: background Claude Code agents, each in one project "
+        "with its own context. Keep this conversation light: plans, priorities, who is doing what.\n"
+        f"- Projects: {agents} projects | project-add NAME FOLDER \"description\" | project-remove NAME\n"
+        f"- Start a worker: {agents} start PROJECT \"task\"  (add --continue to continue that project's "
+        "latest conversation instead of starting fresh). Workers don't hear this call: write the task "
+        "self-contained and specific (goal, constraints, what 'done' means, whether to commit).\n"
+        f"- Check: {agents} status [ID] ; details: {agents} log ID\n"
+        f"- Follow-up in the same worker conversation: {agents} tell ID \"message\"\n"
+        f"- Stop: {agents} stop ID\n"
+        "When a worker finishes, the assistant phones the user with its summary automatically. "
+        "Tell the user briefly what you started; don't wait for workers to finish."
+    )
+
+
 def power_rules(delay: int) -> str:
     """Extra voice-prompt rules for shutdown/restart-style commands."""
     if os.name == "nt":
@@ -177,6 +198,11 @@ class Config:
     disk_low_text: str
     disk_min_free_gb: float
 
+    orch_max_workers: int
+    orch_worker_model: str
+    worker_done_text: str
+    worker_failed_text: str
+
     ipc_host: str
     ipc_port: int
     ipc_token: str
@@ -245,6 +271,7 @@ def load_config(require_telegram: bool = True) -> Config:
         voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
         + (mascot_persona(name) if persona == "mascot" else "")
         + tools_prompt()
+        + (orchestrator_prompt() if _bool("ORCHESTRATOR", False) else "")
         + (power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""),
         persona=persona,
         assistant_name=name,
@@ -280,6 +307,10 @@ def load_config(require_telegram: bool = True) -> Config:
         watch_done_text=_get("WATCH_DONE_TEXT", "Good news: {label} has finished."),
         disk_low_text=_get("DISK_LOW_TEXT", "Drive {drive} is almost full: only {free} gigabytes left."),
         disk_min_free_gb=float(_get("DISK_MIN_FREE_GB", "5")),
+        orch_max_workers=int(_get("ORCH_MAX_WORKERS", "2")),
+        orch_worker_model=_get("ORCH_WORKER_MODEL"),
+        worker_done_text=_get("WORKER_DONE_TEXT", "The worker in {project} has finished. {result}"),
+        worker_failed_text=_get("WORKER_FAILED_TEXT", "The worker in {project} ran into a problem. {result}"),
         announce_projects=parse_projects(_get("ANNOUNCE_PROJECTS")),
         announce_enabled=_bool("ANNOUNCE_ENABLED", True),
         announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),

@@ -202,6 +202,60 @@ Reminders and watches are stored in `data/` (git-ignored), so they survive resta
 the computer was off is delivered as soon as the assistant starts again. If you don't pick up, the reminder arrives as
 a Telegram message. Low disk space is checked every 5 minutes (`DISK_MIN_FREE_GB`).
 
+## Orchestrator mode
+
+Turn the voice Claude into a dispatcher. Instead of coding itself, it starts **workers**: background Claude Code agents,
+each in one project folder with its own context. It keeps track of who is doing what, and the assistant phones you when
+a worker finishes.
+
+```ini
+ORCHESTRATOR=true
+CLAUDE_WORKDIR=orchestrator     # the voice conversation gets its own light folder
+```
+
+Register your projects under short names you can say out loud, then just talk: "start a worker in *bot*: fix the
+login and run the tests", "how is *bot* going?", "tell it to also update the README", "stop it".
+
+```bash
+python scripts/agents.py project-add bot D:/code/my-bot "Telegram bot for the shop"
+python scripts/agents.py start bot "fix the login bug and run the tests"   # --continue = resume the project's last chat
+python scripts/agents.py status | log ID | tell ID "..." | stop ID
+```
+
+- Workers get a self-contained task from the orchestrator. They don't hear the call.
+- Only registered projects can be used. At most one worker runs per project, and at most `ORCH_MAX_WORKERS` run in
+  total.
+- `tell` on a running worker queues the message until its current step ends. On a finished worker, it continues the
+  same conversation.
+- Logs are in `data/workers/`. The orchestrator keeps its own notes in `orchestrator/notes.md`, which is git-ignored.
+- Workers run with `--dangerously-skip-permissions`, like voice turns.
+
+## Orchestrator mode
+
+The Claude you talk to can act as a dispatcher. It keeps a light conversation about your projects and priorities,
+and hands the actual work to **workers**: background Claude Code agents, one per project, each with its own context.
+
+```ini
+ORCHESTRATOR=true
+CLAUDE_WORKDIR=orchestrator   # its own folder and conversation (see orchestrator/CLAUDE.md)
+```
+
+Then just talk: "add the project *shop* in D:/code/shop", "in *shop*, fix the checkout bug and run the tests",
+"how is *shop* going?", "tell it to also update the docs", "stop it". When a worker finishes, the assistant calls you
+with its summary.
+
+Under the hood, Claude uses [`scripts/agents.py`](scripts/agents.py). You can run it yourself too:
+
+```bash
+python scripts/agents.py project-add shop D:/code/shop "online shop"
+python scripts/agents.py start shop "fix the checkout bug, run the tests, commit"
+python scripts/agents.py start shop --continue "..."   # continue that project's latest conversation
+python scripts/agents.py status | log ID | tell ID "..." | stop ID
+```
+
+Workers only work in registered projects. At most `ORCH_MAX_WORKERS` run at once, one per project. Each worker keeps
+its session, so `tell` continues the same conversation. Logs are in `data/workers/`.
+
 ## Where the conversation lives
 
 Voice turns use `claude --continue`, so they join the **most recent Claude Code conversation in `CLAUDE_WORKDIR`**.

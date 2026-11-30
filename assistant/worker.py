@@ -1,0 +1,129 @@
+"""A background Claude Code worker in one project (started by scripts/agents.py).
+
+    python -m assistant.worker WORKER_ID
+
+Runs `claude -p` in the project's folder, logs what it does to
+data/workers/<id>.log, keeps its session so follow-up instructions continue
+the same conversation, and when it is done asks the running assistant to
+tell the owner (a call, or speech in the current call).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+
+from . import ipc, store
+from .config import INTERNAL_ENV_FLAG, load_config
+
+WORKER_PROMPT = (
+    "You are a worker agent started by the user's voice assistant (the orchestrator). "
+    "Work autonomously on the task in this project; only stop to ask if you are truly blocked. "
+    "Finish with a short plain-language summary: what you did, what is left, and anything "
+    "the user has to decide."
+)
+
+
+def _get(worker_id: str) -> dict:
+    for w in store.load(store.WORKERS):
+        if w["id"] == worker_id:
+            return w
+    raise SystemExit(f"No worker {worker_id}")
+
+
+def _log(f, text: str) -> None:
+    f.write(f"[{datetime.now():%H:%M:%S}] {text}\n")
+    f.flush()
+
+
+def _describe_tool(block: dict) -> str:
+    args = block.get("input") or {}
+    detail = args.get("command") or args.get("file_path") or args.get("pattern") or args.get("description") or ""
+    return f"{block.get('name')}: {str(detail)[:150]}"
+
+
+def run_turn(cfg, w: dict, prompt: str, logf) -> tuple[str, bool]:
+    args = [cfg.claude_bin, "-p", "--output-format", "stream-json", "--verbose",
+            "--dangerously-skip-permissions", "--append-system-prompt", WORKER_PROMPT]
+    if w.get("model"):
+        args += ["--model", w["model"]]
+    if w.get("session_id"):
+        args += ["--resume", w["session_id"]]
+    elif w.get("continue"):
+        args.append("--continue")
+    env = os.environ.copy()
+    env[INTERNAL_ENV_FLAG] = "1"  # the Stop hook stays quiet; we report ourselves
+    proc = subprocess.Popen(args, cwd=w["path"], env=env, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=logf)
+    store.update(store.WORKERS, w["id"], claude_pid=proc.pid)
+    proc.stdin.write(prompt.encode("utf-8"))
+    proc.stdin.close()
+
+    result, ok = "", False
+    for line in proc.stdout:
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = ev.get("type")
+        if kind == "system" and ev.get("subtype") == "init" and ev.get("session_id"):
+            w["session_id"] = ev["session_id"]
+            store.update(store.WORKERS, w["id"], session_id=ev["session_id"])
+        elif kind == "assistant":
+            for block in ev.get("message", {}).get("content", []):
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    _log(logf, "says: " + block["text"].strip().replace("\n", " ")[:400])
+                elif block.get("type") == "tool_use":
+                    _log(logf, "tool " + _describe_tool(block))
+        elif kind == "result":
+            result = ev.get("result") or ""
+            ok = not ev.get("is_error")
+    proc.wait()
+    return result, ok
+
+
+def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    worker_id = sys.argv[1]
+    cfg = load_config(require_telegram=False)
+    store.WORKER_LOGS.mkdir(parents=True, exist_ok=True)
+    w = _get(worker_id)
+
+    with open(store.WORKER_LOGS / f"{worker_id}.log", "a", encoding="utf-8") as logf:
+        while True:
+            w = _get(worker_id)
+            pending = w.get("pending") or []
+            prompt = "\n\n".join(pending) if pending else w["task"]
+            store.update(store.WORKERS, worker_id, status="running", pending=[],
+                         runner_pid=os.getpid(), turn_started=datetime.now().isoformat(timespec="seconds"))
+            _log(logf, f"=== task: {prompt}")
+            try:
+                result, ok = run_turn(cfg, w, prompt, logf)
+            except Exception as e:  # noqa: BLE001
+                result, ok = f"The worker crashed: {e}", False
+            _log(logf, f"=== {'done' if ok else 'failed'}: {result[:1000]}")
+
+            w = _get(worker_id)
+            if w.get("status") == "stopping":
+                store.update(store.WORKERS, worker_id, status="stopped",
+                             finished=datetime.now().isoformat(timespec="seconds"))
+                return
+            if w.get("pending"):  # follow-up instructions arrived while it was busy
+                continue
+            store.update(store.WORKERS, worker_id, status="done" if ok else "failed", result=result[:4000],
+                         finished=datetime.now().isoformat(timespec="seconds"))
+            break
+
+    text = cfg.worker_done_text.format(project=w["project"], result=result or "no summary")
+    if not ok:
+        text = cfg.worker_failed_text.format(project=w["project"], result=result or "no details")
+    ipc.send(cfg.ipc_host, cfg.ipc_port, cfg.ipc_token, "announce", text=text)
+
+
+if __name__ == "__main__":
+    main()
