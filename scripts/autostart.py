@@ -82,6 +82,23 @@ def uninstall() -> None:
     stop()
 
 
+def restart() -> None:
+    """Load new code: the assistant exits when idle and the runner starts it again."""
+    sys.path.insert(0, str(ROOT))
+    from assistant import ipc
+    from assistant.config import load_config
+
+    cfg = load_config(require_telegram=False)
+    response = ipc.send(cfg.ipc_host, cfg.ipc_port, cfg.ipc_token, "restart")
+    if not response:
+        print("The assistant is not running; starting it.")
+        start()
+    elif response.get("in_call"):
+        print("Will restart as soon as the current call ends.")
+    else:
+        print("Restarting (back in about 20 seconds).")
+
+
 def status() -> None:
     print(f"Autostart: {'on' if launcher().exists() else 'off'} ({launcher()})")
     pids = running_pids()
@@ -96,7 +113,7 @@ def main() -> None:
             "on macOS, a launchd agent with KeepAlive."
         )
     action = sys.argv[1] if len(sys.argv) > 1 else "status"
-    actions = {"install": install, "uninstall": uninstall, "status": status, "stop": stop}
+    actions = {"install": install, "uninstall": uninstall, "status": status, "stop": stop, "restart": restart}
     if action not in actions:
         sys.exit(f"Usage: python {Path(__file__).name} [{'|'.join(actions)}]")
     actions[action]()

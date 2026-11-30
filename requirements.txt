@@ -11,3 +11,4 @@ numpy>=1.26.0
 
 # Optional: speeds up MTProto crypto. Prebuilt wheels for Windows/Linux/macOS.
 TgCrypto-pyrofork>=1.2.6
+psutil>=5.9.0

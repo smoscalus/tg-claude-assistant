@@ -28,6 +28,9 @@ out the result.
 - **Power-outage warnings.** The assistant watches your utility's hourly outage schedule and calls you a few minutes
   before the power goes off. Claude tasks started from a call are paused, so you can decide what to do: save or commit
   work, shut the computer down, or carry on. If you don't answer, you get a text message.
+- **Voice reminders.** Say "remind me in an hour to call mom", and the assistant phones you at that time.
+- **Computer watchdog.** Say "call me when the render finishes" or "...when this download is done", and you get a
+  call when it's ready. It also calls when a drive is running out of space.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
 - **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
@@ -95,6 +98,7 @@ python -m assistant --announce "Hello from your assistant"
 ```bash
 python scripts/autostart.py install     # start at login, hidden, auto-restart on crash
 python scripts/autostart.py status
+python scripts/autostart.py restart     # load new code once the current call is over
 python scripts/autostart.py uninstall   # remove and stop
 ```
 
@@ -181,6 +185,22 @@ terminal is a separate process and is not paused.
 
 **Other utilities:** a provider is a single function that turns the page's HTML into a list of outages. See
 `parse_oblenergo_cv` in [`assistant/outages.py`](assistant/outages.py) and add yours to `PROVIDERS`. PRs welcome.
+
+## Reminders and watchdog
+
+Just ask during a call. Claude knows these commands and runs them itself. You can also use them directly:
+
+```bash
+python scripts/remind.py add --in 90m "call mom"        # or --at 21:00 / --at "2026-12-01 09:30"
+python scripts/remind.py list | remove ID
+python scripts/watch.py process blender "the render"     # call when the process exits (name or PID)
+python scripts/watch.py file D:/Downloads/movie.mkv "the movie"   # call when the download is complete
+python scripts/watch.py list | remove ID
+```
+
+Reminders and watches are stored in `data/` (git-ignored), so they survive restarts. A reminder that came due while
+the computer was off is delivered as soon as the assistant starts again. If you don't pick up, the reminder arrives as
+a Telegram message. Low disk space is checked every 5 minutes (`DISK_MIN_FREE_GB`).
 
 ## Where the conversation lives
 

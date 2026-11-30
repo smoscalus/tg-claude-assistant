@@ -19,6 +19,7 @@ from .config import Config
 from .outages import PROVIDERS, Outage, OutageWatcher
 from .stt import SpeechToText
 from .tts import TextToSpeech, clean_for_speech, truncate
+from .watchdog import Watchdog
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ class Assistant:
         self.tts = TextToSpeech(cfg)
         self.session: CallSession | None = None
         self.detached: set[CallSession] = set()  # ended calls whose Claude task is still running
+        self._restart_requested = False
         self.silence_path = cfg.tmp_dir / "silence.mp3"
         self._idle = asyncio.Event()
         self._idle.set()
@@ -141,6 +143,18 @@ class Assistant:
         if not session.connected:
             await self.send_text(f"⚡ {text}")
 
+    async def notify(self, text: str, context: str | None = None) -> None:
+        """Tell the owner something by phone (reminders, watchdog events)."""
+        if self.session:  # on a call already: say it after the current turn
+            if context:
+                self.session.context = f"{self.session.context}\n{context}" if self.session.context else context
+            self.session.announce(text)
+            return
+        session = self._start_session(outgoing=True, first_text=text, context=context)
+        await session.task
+        if not session.connected:
+            await self.send_text(f"🔔 {text}")
+
     def _start_outage_watcher(self) -> None:
         provider = self.cfg.outage_provider
         if not provider:
@@ -186,6 +200,12 @@ class Assistant:
             if not self.cfg.ipc_token or not hmac.compare_digest(str(req.get("token", "")), self.cfg.ipc_token):
                 response = {"ok": False, "error": "unauthorized"}
             elif req.get("action") == "ping":
+                response = {"ok": True, "in_call": self.session is not None}
+            elif req.get("action") == "restart":
+                # Exit once no call or Claude task is running; the autostart
+                # loop (scripts/run_forever.cmd) starts the new version.
+                self._restart_requested = True
+                log.info("Restart requested; will restart when idle")
                 response = {"ok": True, "in_call": self.session is not None}
             elif req.get("action") == "announce":
                 asyncio.create_task(self.announce(str(req.get("text", ""))))
@@ -256,8 +276,11 @@ class Assistant:
                 await self._idle.wait()
             else:
                 self._start_outage_watcher()
+                Watchdog(self.cfg, self.notify).start()
                 log.info("Ready. Call this account from your main account to talk to Claude.")
-                await asyncio.Event().wait()
+                while not (self._restart_requested and not self.session and not self.detached):
+                    await asyncio.sleep(3)
+                log.info("Restarting...")
         finally:
             if self.session:
                 await self.session.close(hang_up=True)

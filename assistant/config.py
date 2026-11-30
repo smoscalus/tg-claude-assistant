@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +39,24 @@ def mascot_persona(name: str) -> str:
         "you still do real work. Prefer simple everyday words to technical jargon (say 'saved "
         "the changes' rather than naming git commands) unless the user asks for details. Write "
         f"the name exactly as \"{name}\" and use correct grammar for it in the user's language."
+    )
+
+
+def tools_prompt() -> str:
+    """Tell voice-Claude how to set reminders and watches (paths filled in at runtime)."""
+    venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    py = (venv if venv.exists() else Path(sys.executable)).as_posix()
+    remind = f'"{py}" "{(PROJECT_ROOT / "scripts" / "remind.py").as_posix()}"'
+    watch = f'"{py}" "{(PROJECT_ROOT / "scripts" / "watch.py").as_posix()}"'
+    return (
+        "\n\nPhone-call tools (run them with your shell tool; the assistant will phone the user):\n"
+        f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or just HH:MM). "
+        f"List: {remind} list. Cancel: {remind} remove ID. Write the text the way it should be "
+        "said to the user. Check the current time with the shell if you need it.\n"
+        f"- Call when a program finishes: {watch} process NAME_OR_PID \"what it is\". "
+        f"Call when a download/file is complete: {watch} file PATH \"what it is\". "
+        f"List: {watch} list. Cancel: {watch} remove ID.\n"
+        "Confirm briefly what you scheduled."
     )
 
 
@@ -153,6 +172,11 @@ class Config:
     outage_maybe_is_off: bool
     outage_warning_text: str
 
+    reminder_text: str
+    watch_done_text: str
+    disk_low_text: str
+    disk_min_free_gb: float
+
     ipc_host: str
     ipc_port: int
     ipc_token: str
@@ -220,6 +244,7 @@ def load_config(require_telegram: bool = True) -> Config:
         claude_model=_get("CLAUDE_MODEL"),
         voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
         + (mascot_persona(name) if persona == "mascot" else "")
+        + tools_prompt()
         + (power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""),
         persona=persona,
         assistant_name=name,
@@ -251,6 +276,10 @@ def load_config(require_telegram: bool = True) -> Config:
         outage_warning_text=_get(
             "OUTAGE_WARNING_TEXT", "Heads up! The power goes off in {minutes} minutes, until {end}. What should I do?"
         ),
+        reminder_text=_get("REMINDER_TEXT", "Reminder: {text}"),
+        watch_done_text=_get("WATCH_DONE_TEXT", "Good news: {label} has finished."),
+        disk_low_text=_get("DISK_LOW_TEXT", "Drive {drive} is almost full: only {free} gigabytes left."),
+        disk_min_free_gb=float(_get("DISK_MIN_FREE_GB", "5")),
         announce_projects=parse_projects(_get("ANNOUNCE_PROJECTS")),
         announce_enabled=_bool("ANNOUNCE_ENABLED", True),
         announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),
