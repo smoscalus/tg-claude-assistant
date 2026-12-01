@@ -29,6 +29,14 @@ _SENTENCE_END = re.compile(r"[.!?…]+[\"»)]*\s+")
 _MIN_SENTENCE = 15  # don't send tiny fragments ("Да.") to TTS on their own
 
 
+COMPACT_PROMPT = (
+    "[System, not the user] The conversation is getting long. Update notes.md in your folder with everything "
+    "you will need later (plans, priorities, decisions, preferences, promises, what workers are doing), "
+    "merged with the useful old notes, compact, under about 4000 characters. Then run the context clear "
+    "command. Reply with just OK."
+)
+
+
 def _env() -> dict[str, str]:
     env = os.environ.copy()
     env[INTERNAL_ENV_FLAG] = "1"  # tells our Stop hook to stay quiet
@@ -62,6 +70,8 @@ class ClaudeSession:
         self._start_lock = asyncio.Lock()
         self._interrupts = 0
         self.interrupted = False  # the last turn was paused by interrupt()
+        self.context_tokens = 0  # size of the conversation at the last model call
+        self._compacting = False
 
     def _args(self) -> list[str]:
         args = [
@@ -75,6 +85,10 @@ class ClaudeSession:
         ]
         if self.model:
             args += ["--model", self.model]
+        if not self.worker and self.cfg.lean_orchestrator:
+            # The orchestrator only needs the shell and the notes file. Without the other tools,
+            # MCP connectors and skills the fixed part of every request shrinks from ~27k to ~9k tokens.
+            args += ["--tools", "Bash,Read,Write,Edit", "--strict-mcp-config", "--disable-slash-commands"]
         if self.worker:
             if self._no_conversation:
                 return args
@@ -217,6 +231,10 @@ class ClaudeSession:
                     kind = event.get("type")
                     if kind == "stream_event":
                         ev = event.get("event", {})
+                        if ev.get("type") == "message_start":
+                            u = ev.get("message", {}).get("usage") or {}
+                            self.context_tokens = (u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+                                                   + u.get("cache_creation_input_tokens", 0))
                         if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
                             buf += ev["delta"].get("text", "")
                             while (cut := self._sentence_cut(buf)) is not None:
@@ -245,6 +263,7 @@ class ClaudeSession:
                         finished = True
                         break
                 if finished:
+                    self._maybe_compact()
                     return
 
                 # The process ended without a result.
@@ -260,6 +279,26 @@ class ClaudeSession:
                     log.warning("Claude process exited (%s); restarting", err[-300:] or "no output")
                     continue
                 raise RuntimeError(err[-300:] or "Claude exited unexpectedly")
+
+    def _maybe_compact(self) -> None:
+        """A long conversation makes every later turn dearer: past the limit, save notes and start over."""
+        limit = self.cfg.auto_clear_tokens
+        if (self.worker or self._compacting or limit <= 0 or self.context_tokens < limit
+                or context.get() is not None):
+            return
+        self._compacting = True
+        log.info("Conversation is %d tokens: saving notes and starting a new one", self.context_tokens)
+
+        async def run() -> None:
+            try:
+                async for _ in self.stream(COMPACT_PROMPT):
+                    pass  # silent: nothing of this is spoken
+            except Exception as e:  # noqa: BLE001
+                log.warning("Automatic context clear failed: %s", e)
+            finally:
+                self._compacting = False
+
+        asyncio.create_task(run())
 
     @staticmethod
     def _sentence_cut(buf: str) -> int | None:

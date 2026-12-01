@@ -103,26 +103,23 @@ def tools_prompt() -> str:
     usage = script_cmd("usage.py")
     context = script_cmd("context.py")
     return (
-        "\n\nTools (run them with your shell tool; for reminders and watches the assistant phones the user):\n"
-        f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or just HH:MM). "
-        f"List: {remind} list. Cancel: {remind} remove ID. Write the text the way it should be "
-        "said to the user. Check the current time with the shell if you need it.\n"
-        f"- Call when a program finishes: {watch} process NAME_OR_PID \"what it is\". "
-        f"Call when a download/file is complete: {watch} file PATH \"what it is\". "
-        f"List: {watch} list. Cancel: {watch} remove ID.\n"
-        f"- Claude subscription limits (what /usage shows): {usage} five-hour  for the 5-hour window, "
-        f"{usage} week  for the weekly limit ({usage} all for both). It prints % used, % left and "
-        "when it resets, ready to read aloud. Use it when asked how much limit is left.\n"
-        f"- Clear the context (a new, empty conversation, to save tokens): {context} clear. Run it only "
-        "when the user asks, e.g. 'clear the context' or 'start with a clean slate'. BEFORE running it, "
-        "save what you will need later to notes.md in your current folder (the orchestrator folder): "
-        "the user's plans, priorities, decisions, preferences, open questions, promises and what is in "
-        "progress. Update that file and keep the notes that are still useful. Never delete conversation "
-        "files. The clear takes effect after this reply; reminders, watches, projects and workers are "
-        "kept. In a new conversation, read notes.md if it exists when you need earlier context.\n"
+        "\n\nTools (shell; reminders and watches make the assistant phone the user):\n"
+        f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or HH:MM); "
+        f"{remind} list; {remind} remove ID. Write the text as it should be said to the user.\n"
+        f"- Call when a program finishes: {watch} process NAME_OR_PID \"what\"; when a file is complete: "
+        f"{watch} file PATH \"what\"; {watch} list; {watch} remove ID.\n"
+        f"- Claude limits: {usage} five-hour | week | all (prints a sentence to read aloud). Run it only "
+        "when the user asks about limits; never to poll.\n"
+        f"- Clear the context: {context} clear. Only when the user asks. FIRST save what you will need "
+        "later (plans, priorities, decisions, preferences, promises, work in progress) to notes.md in "
+        "your folder, merged with the useful old notes. Never delete conversation files. It applies "
+        "after this reply; reminders, watches and workers are kept. Read notes.md only when you need "
+        "earlier context. Long conversations are cleared automatically the same way.\n"
         + notify_prompt()
-        + "Confirm briefly what you scheduled or sent."
+        + "Keep command output short (use head/tail, never print whole logs). Confirm briefly what you did."
     )
+
+
 
 
 def orchestrator_prompt() -> str:
@@ -279,6 +276,8 @@ class Config:
 
     orch_max_workers: int
     orch_worker_model: str
+    lean_orchestrator: bool   # orchestrator runs with only Bash/Read/Write/Edit, no MCP/skills
+    auto_clear_tokens: int    # start a new conversation when it grows past this (0 = never)
     worker_done_text: str
     worker_failed_text: str
 
@@ -402,6 +401,8 @@ def load_config(require_telegram: bool = True) -> Config:
         usage_warn_percent=float(_get("USAGE_WARN_PERCENT", "90")),
         orch_max_workers=int(_get("ORCH_MAX_WORKERS", "2")),
         orch_worker_model=_get("ORCH_WORKER_MODEL"),
+        lean_orchestrator=_bool("LEAN_ORCHESTRATOR", True),
+        auto_clear_tokens=int(_get("AUTO_CLEAR_TOKENS", "40000")),
         worker_done_text=_get("WORKER_DONE_TEXT", "The task is done. {result}"),
         worker_failed_text=_get("WORKER_FAILED_TEXT", "I ran into a problem. {result}"),
         announce_projects=parse_projects(_get("ANNOUNCE_PROJECTS")),
