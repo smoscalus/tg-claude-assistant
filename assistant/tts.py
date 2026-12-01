@@ -156,7 +156,7 @@ class TextToSpeech:
         cfg = self.cfg
         if friend:
             return Voice(cfg.friend_tts_engine, cfg.friend_tts_voice, cfg.friend_piper_voice or cfg.piper_voice,
-                         cfg.friend_tts_speed, cfg.friend_pitch if cfg.friend_piper_voice else 1.0, "+30Hz")
+                         cfg.friend_tts_speed, cfg.friend_pitch if cfg.friend_piper_voice else 1.0, "+0Hz")
         if worker:
             return Voice(cfg.worker_tts_engine, cfg.worker_tts_voice, cfg.worker_piper_voice or cfg.piper_voice,
                          cfg.worker_tts_speed)
