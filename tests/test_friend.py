@@ -19,14 +19,22 @@ def test_switch_to_friend_phrases():
         assert personas.parse_switch(t, "Джарвис", PROJECTS) == ("friend", personas.FRIEND), t
 
 
+def test_friend_name_as_command_still_switches():
+    for t in ["Зяблик на связь", "зяблик вернись", "Зяблик ты где"]:
+        assert personas.parse_switch(t, "Джарвис", PROJECTS) == ("friend", personas.FRIEND), t
+
+
 def test_back_to_jarvis_phrases():
     for t in ["Верни Джарвиса", "верни, пожалуйста, Джарвиса", "давай Джарвиса", "свяжи меня с Джарвисом",
-              "Джарвис, вернись", "вернись к Джарвису"]:
+              "Джарвис, вернись", "вернись к Джарвису", "Верни мне Джарвиса", "назад к Джарвису",
+              "вернуться к Джарвису", "Зябликс, верни меня к Эджарвису.", "Зяблик, верни мне Джарвиса",
+              "хватит, верни мне Жарвиса пожалуйста", "мне нужен Джарвис", "Верни Джарвис."]:
         assert personas.parse_switch(t, "Джарвис", PROJECTS) == ("main", None), t
 
 
 def test_ordinary_speech_is_left_alone():
-    for t in ["расскажи про яблоки", "дай Джарвису задачу зяблика", "привет как дела"]:
+    for t in ["расскажи про яблоки", "дай Джарвису задачу зяблика", "привет как дела", "верни мне деньги",
+              "расскажи про Дарвина"]:
         assert personas.parse_switch(t, "Джарвис", PROJECTS) is None, t
     assert personas.parse_switch("переключи на работника проекта shop", "Джарвис", PROJECTS) == ("worker", "shop")
 

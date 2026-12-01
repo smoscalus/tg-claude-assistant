@@ -215,7 +215,7 @@ or two; it is saved and Jarvis gets it as a note in his next turn, even if you h
 | `FRIEND_NAME` | His name (default Зяблик / Finch). |
 | `FRIEND_MODEL` | `haiku` by default. |
 | `FRIEND_PROMPT` | Replace his system prompt (keep it tiny). |
-| `FRIEND_TTS_ENGINE` / `FRIEND_TTS_VOICE` / `FRIEND_PIPER_VOICE` / `FRIEND_TTS_SPEED` / `FRIEND_PITCH` | His voice (clear edge-tts `ru-RU-SvetlanaNeural`, normal speed, no pitch effect by default; Piper `ru_RU-ruslan-medium` is the offline fallback). |
+| `FRIEND_TTS_ENGINE` / `FRIEND_TTS_VOICE` / `FRIEND_PIPER_VOICE` / `FRIEND_TTS_SPEED` / `FRIEND_PITCH` | His voice (clear male edge-tts `ru-RU-DmitryNeural`, normal speed, no pitch effect by default; Piper `ru_RU-ruslan-medium` is the offline fallback). |
 | `FRIEND_CLEAR_TOKENS` | Restart his chat past this size (default 3500, 0 = never). |
 
 **Who calls.** Reminders, watches, low disk space, plan limits, power outages and Stop-hook reports come from Jarvis.

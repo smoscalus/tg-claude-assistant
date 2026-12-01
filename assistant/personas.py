@@ -78,15 +78,18 @@ _TO_FRIEND = (
     r"(?:switch|connect|put|give|get|take|bring back) (?:(?:me|us|back) )*(?:to |with )?{name}",
 )
 
-_FILLER = r"(?:(?:так|ну|а|и|всё|все|ладно|хорошо|окей|ок|теперь|пожалуйста|можешь|давай|please|ok|okay|now) )*"
+_FILLER = (r"(?:(?:так|ну|а|и|всё|все|ладно|хорошо|окей|ок|теперь|пожалуйста|можешь|давай|хватит|стоп|слушай|алло|"
+           r"спасибо|эй|please|ok|okay|now|stop) )*")
 _TAIL = r"(?: (?:обратно|пожалуйста|снова|на связь|please|back))*"
 _JARVIS = r"(?:д?жарвис\w*|ярвис\w*|jarvis)"
 _SELF = r"(?:(?:меня|мне|нас|обратно|снова|пожалуйста|me|back) )*"
 
 _TO_MAIN = (
     (r"(?:верни(?:те|сь)?|позови(?:те)?|дай(?:те)?|переключи(?:те|сь)?|соедини(?:те)?|свяжи(?:те)?|включи(?:те)?|"
-     rf"хочу (?:вернуться|поговорить)) {_SELF}(?:(?:к|на|с|со) )?{_SELF}{{name}}"),
+     rf"вернуться|хочу (?:вернуться|поговорить)) {_SELF}(?:(?:к|на|с|со) )?{_SELF}{{name}}"),
     r"{name} (?:вернись|ты где|на связь)",
+    rf"(?:назад|обратно|вернуться|вернись) (?:(?:к|на|с|со) )?{_SELF}{{name}}",
+    rf"(?:мне )?(?:нужен|нужна|хочу|хотим) {_SELF}{{name}}",
     rf"(?:верни(?:те)?|вернуть|давай(?:те)?|обратно к|вернись к) {_SELF}(?:(?:к|на|с|со) )?{{name}}",
     rf"(?:switch|connect|take|get|put|give) {_SELF}(?:to )?{{name}}",
     r"back to {name}",
@@ -134,13 +137,41 @@ def match_project(spoken: str, projects: list[dict], threshold: float = 0.72) ->
     return projects[scored[0][1]]
 
 
+def _canonical(plain: str, name: str, friend: str, drop_address: bool) -> str:
+    """Repair what speech recognition does to the names ("эджарвису", "харвисом", "зябликс, ...")."""
+    words = plain.split()
+    target = _plain(name).split()[0] if name.lower() not in ("джарвис", "jarvis") and _plain(name) else "джарвис"
+
+    def sounds_like(word: str, ref: str) -> bool:
+        return any(difflib.SequenceMatcher(None, word[:n], ref).ratio() >= 0.8
+                   for n in (len(ref) - 1, len(ref), len(ref) + 1))
+
+    out = []
+    for i, word in enumerate(words):
+        if len(word) >= 5 and not re.fullmatch(_FRIEND, word) and sounds_like(word, "джарвис"):
+            word = target
+        out.append(word)
+    # The friend addressed by name ("Зябликс, верни меня к Джарвису"): the address is not part of the request.
+    fr = _plain(friend)
+    while drop_address and len(out) > 1 and (re.fullmatch(_FRIEND, out[0]) or (fr and sounds_like(out[0], fr))):
+        out.pop(0)
+    return " ".join(out)
+
+
 def parse_switch(text: str, name: str, projects: list[dict], friend: str = "Зяблик") -> tuple[str, str | None] | None:
     """("main", None), ("worker", project name), ("friend", FRIEND) or None if this is ordinary speech.
 
     Only a phrase that is nothing but the request counts, so "give Jarvis this
     task: ..." is left alone.
     """
-    plain = _plain(text)
+    plain = _canonical(_plain(text), name, friend, False)
+    result = _parse(plain, name, projects, friend)
+    if result is None:  # maybe the friend was addressed by name first: "Зяблик, верни мне Джарвиса"
+        result = _parse(_canonical(_plain(text), name, friend, True), name, projects, friend)
+    return result
+
+
+def _parse(plain: str, name: str, projects: list[dict], friend: str) -> tuple[str, str | None] | None:
     names = _JARVIS
     if name.lower() not in ("джарвис", "jarvis"):
         names = rf"(?:{_JARVIS}|{re.escape(_plain(name))}\w*)"
