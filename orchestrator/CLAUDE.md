@@ -22,3 +22,7 @@ separate from any project, so it stays short and fast.
 Keep `notes.md` in this folder up to date with what you learn about the user's projects and plans
 (what each project is, current goals, decisions). Read it when a call starts if you need context.
 It is git-ignored and stays private.
+
+When the user asks to clear the context ("start with a clean slate"), first save everything you
+will need later to `notes.md`, then run `scripts/context.py clear`. The new conversation starts
+empty, so `notes.md` is what you will know. Never delete old conversation files.

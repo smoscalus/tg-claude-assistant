@@ -33,6 +33,8 @@ out the result.
   call when it's ready. It also calls when a drive is running out of space.
 - **Claude plan limits.** Ask "how much of the five-hour limit is left?" or "...of the weekly limit?" and hear the
   same numbers as `/usage` in Claude Code. The assistant also calls you when a limit is 90% used.
+- **Fresh start on request.** Say "clear the context" or "start with a clean slate", and the next turn begins a new,
+  empty conversation, so a long history stops costing tokens.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
 - **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
@@ -307,6 +309,25 @@ it to see turns added during a call. `logs/assistant.log` also keeps a readable 
 
 To keep calls separate from your IDE work, point `CLAUDE_WORKDIR` at a different folder.
 
+## Clearing the context
+
+The voice conversation grows with every call, and each turn sends its whole history again. Say "clear the context" or
+"start with a clean slate". Claude first saves what matters to `notes.md` in `CLAUDE_WORKDIR`
+(`orchestrator/notes.md` in orchestrator mode), then runs:
+
+```bash
+python scripts/context.py clear     # also: status, cancel (before it is applied)
+```
+
+- The assistant applies it after the current reply. The next turn, in this call or a later one, starts a new
+  conversation **without** `--continue`. After that, `--continue` follows the new conversation.
+- If you hang up right away, the request stays in `data/context.json` until the new conversation has completed its
+  first turn, even across restarts.
+- If a task from an earlier call is still running in the old conversation, the new one is resumed by its id
+  (`--resume`), so `--continue` can't jump back to the old one. This lasts until the first turn after that task ends.
+- Nothing is deleted. Old transcripts stay (open one with `claude --resume`), and so do `notes.md`, `CLAUDE.md`,
+  Claude Code's own memory, reminders, watches, projects and workers.
+
 ## Security
 
 - **Never commit** `.env`, `sessions/` or `*.session`. A session file is a full login to the userbot account. All
@@ -325,6 +346,7 @@ assistant/
   app.py            Telegram client, call routing, IPC server
   call_session.py   one live call: VAD → STT → Claude → TTS
   claude_bridge.py  claude -p --continue wrapper
+  context.py        "clear the context" state
   stt.py / tts.py   faster-whisper / edge-tts
   config.py         settings from .env
 hooks/stop_call.py  Claude Code Stop hook

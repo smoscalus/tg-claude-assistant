@@ -3,7 +3,8 @@
 During a call we keep ONE `claude -p --continue` process alive in stream-json
 mode and feed it each spoken turn. That avoids paying the CLI start-up cost
 (several seconds) on every phrase, and lets us speak the reply sentence by
-sentence while Claude is still writing it.
+sentence while Claude is still writing it. After "clear the context"
+(see context.py) the next process starts a new conversation instead.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator
 
+from . import context
 from .config import INTERNAL_ENV_FLAG, Config
 
 log = logging.getLogger(__name__)
@@ -36,11 +38,15 @@ def _env() -> dict[str, str]:
 class ClaudeSession:
     """A persistent Claude Code conversation for the duration of one call."""
 
+    # Sessions with a running process; after a hang-up there can be more than one.
+    _live: set[ClaudeSession] = set()
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.proc: asyncio.subprocess.Process | None = None
         self._stderr: collections.deque[str] = collections.deque(maxlen=50)
-        self._continue = True
+        self._no_conversation = False  # there is nothing to --continue or --resume
+        self._clear_id: str | None = None  # clear request in force when the process started
         self._lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._interrupts = 0
@@ -58,9 +64,37 @@ class ClaudeSession:
         ]
         if self.cfg.claude_model:
             args += ["--model", self.cfg.claude_model]
-        if self._continue:
+        state = context.get()
+        self._clear_id = state["id"] if state else None
+        if self._no_conversation:
+            pass
+        elif not state:
             args.append("--continue")
+        elif state.get("session_id"):
+            args += ["--resume", state["session_id"]]
+        # else: a clear was requested, so start a new conversation
         return args
+
+    def _outdated(self) -> bool:
+        """Was a clear requested after this process started?"""
+        state = context.get()
+        return state is not None and state["id"] != self._clear_id
+
+    def _after_turn(self, session_id: str | None) -> bool:
+        """Record clear progress. True if this process must not take more turns."""
+        self._no_conversation = False
+        state = context.get()
+        if not state:
+            return False
+        if state["id"] != self._clear_id:
+            return True  # asked to clear during this turn
+        if session_id:
+            old_alive = any(
+                s is not self and s._clear_id != self._clear_id and s.proc and s.proc.returncode is None
+                for s in self._live
+            )
+            context.started(state["id"], session_id, keep_pin=old_alive)
+        return False
 
     async def start(self) -> None:
         async with self._start_lock:
@@ -80,8 +114,9 @@ class ClaudeSession:
             stderr=asyncio.subprocess.PIPE,
             limit=32 * 1024 * 1024,  # stream-json lines can be large (tool results)
         )
+        self._live.add(self)
         asyncio.create_task(self._drain_stderr(self.proc))
-        log.debug("Claude process started (pid %s, continue=%s)", self.proc.pid, self._continue)
+        log.debug("Claude process started (pid %s, clear request %s)", self.proc.pid, self._clear_id)
 
     async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stderr
@@ -112,6 +147,7 @@ class ClaudeSession:
     async def close(self) -> None:
         proc, self.proc = self.proc, None
         if not proc or proc.returncode is not None:
+            self._live.discard(self)
             return
         try:
             proc.stdin.close()  # type: ignore[union-attr]
@@ -119,11 +155,15 @@ class ClaudeSession:
         except (asyncio.TimeoutError, OSError):
             proc.kill()
             await proc.wait()
+        if self.proc is None:
+            self._live.discard(self)
 
     async def stream(self, text: str) -> AsyncIterator[str]:
         """Send one user turn; yield the reply sentence by sentence."""
         async with self._lock:
             for attempt in range(2):
+                if self.proc and self._outdated():
+                    await self.close()  # cleared while idle, e.g. from a terminal
                 await self.start()
                 assert self.proc and self.proc.stdin and self.proc.stdout
                 self.interrupted = False
@@ -175,6 +215,9 @@ class ClaudeSession:
                         elif event.get("is_error"):
                             log.error("Claude reported an error: %s", event.get("result"))
                         log.info("<- Claude (%.1fs): %s", time.monotonic() - started, " ".join(spoken))
+                        if self._after_turn(event.get("session_id")):
+                            log.info("Context cleared: the next turn starts a new conversation")
+                            await self.close()
                         finished = True
                         break
                 if finished:
@@ -186,7 +229,7 @@ class ClaudeSession:
                 self.proc = None
                 if attempt == 0 and not spoken and "no conversation" in err.lower():
                     log.info("No conversation to continue yet; starting a new one")
-                    self._continue = False
+                    self._no_conversation = True
                     continue
                 if attempt == 0 and not spoken:
                     log.warning("Claude process exited (%s); restarting", err[-300:] or "no output")

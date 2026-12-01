@@ -61,10 +61,11 @@ def notify_prompt() -> str:
 
 
 def tools_prompt() -> str:
-    """Tell voice-Claude about reminders, watches, limits and Telegram messages (paths filled in at runtime)."""
+    """Tell voice-Claude about reminders, watches, limits, context clearing and Telegram messages."""
     remind = script_cmd("remind.py")
     watch = script_cmd("watch.py")
     usage = script_cmd("usage.py")
+    context = script_cmd("context.py")
     return (
         "\n\nTools (run them with your shell tool; for reminders and watches the assistant phones the user):\n"
         f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or just HH:MM). "
@@ -76,6 +77,13 @@ def tools_prompt() -> str:
         f"- Claude subscription limits (what /usage shows): {usage} five-hour  for the 5-hour window, "
         f"{usage} week  for the weekly limit ({usage} all for both). It prints % used, % left and "
         "when it resets, ready to read aloud. Use it when asked how much limit is left.\n"
+        f"- Clear the context (a new, empty conversation, to save tokens): {context} clear. Run it only "
+        "when the user asks, e.g. 'clear the context' or 'start with a clean slate'. BEFORE running it, "
+        "save what you will need later to notes.md in your current folder (the orchestrator folder): "
+        "the user's plans, priorities, decisions, preferences, open questions, promises and what is in "
+        "progress. Update that file and keep the notes that are still useful. Never delete conversation "
+        "files. The clear takes effect after this reply; reminders, watches, projects and workers are "
+        "kept. In a new conversation, read notes.md if it exists when you need earlier context.\n"
         + notify_prompt()
         + "Confirm briefly what you scheduled or sent."
     )

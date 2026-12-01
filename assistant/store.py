@@ -25,6 +25,7 @@ WORKER_LOGS = DATA_DIR / "workers"
 OUTBOX = DATA_DIR / "outbox.json"      # messages/files for the owner (scripts/notify.py)
 OUTBOX_FILES = DATA_DIR / "outbox"     # copies of queued files
 USAGE_ALERTS = DATA_DIR / "usage_alerts.json"  # limit windows the owner was already warned about
+CONTEXT = DATA_DIR / "context.json"    # a "clear the context" being applied (assistant/context.py)
 
 
 @contextmanager
@@ -66,6 +67,12 @@ def load(path: Path) -> list[dict]:
     DATA_DIR.mkdir(exist_ok=True)
     with _locked(path):
         return _read(path)
+
+
+def replace(path: Path, items: list[dict]) -> None:
+    DATA_DIR.mkdir(exist_ok=True)
+    with _locked(path):
+        _write(path, items)
 
 
 def add(path: Path, item: dict) -> dict:
