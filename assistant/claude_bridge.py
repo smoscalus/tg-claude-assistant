@@ -18,6 +18,7 @@ import re
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 
 from . import context
 from .config import INTERNAL_ENV_FLAG, Config
@@ -37,9 +38,11 @@ COMPACT_PROMPT = (
 )
 
 
-def _env() -> dict[str, str]:
+def _env(lite: bool = False) -> dict[str, str]:
     env = os.environ.copy()
     env[INTERNAL_ENV_FLAG] = "1"  # tells our Stop hook to stay quiet
+    if lite:  # no memory files, no CLAUDE.md, no thinking: nothing but the prompt and the chat
+        env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", MAX_THINKING_TOKENS="0")
     return env
 
 
@@ -51,11 +54,13 @@ class ClaudeSession:
 
     def __init__(self, cfg: Config, *, workdir: str | None = None, prompt: str | None = None,
                  model: str | None = None, worker: bool = False, session_id: str | None = None,
-                 on_session_id: Callable[[str], None] | None = None):
+                 on_session_id: Callable[[str], None] | None = None, lite: bool = False):
         """By default: the orchestrator's conversation. With `worker=True`: a direct
         conversation with a project worker, resumed by `session_id` (or the latest
         one in `workdir`), which "clear the context" doesn't touch."""
         self.cfg = cfg
+        self.lite = lite  # the friend: no tools, no settings, own throwaway folder (see _lite_args)
+        self.recent: collections.deque[tuple[str, str]] = collections.deque(maxlen=3)  # lite: last exchanges
         self.workdir = workdir or str(cfg.claude_workdir)
         self.prompt = cfg.voice_prompt if prompt is None else prompt
         self.model = cfg.claude_model if model is None else model
@@ -70,10 +75,21 @@ class ClaudeSession:
         self._start_lock = asyncio.Lock()
         self._interrupts = 0
         self.interrupted = False  # the last turn was paused by interrupt()
+        self._fresh = True  # lite: the process has no memory of the chat yet
+        self._asked = ""
         self.context_tokens = 0  # size of the conversation at the last model call
         self._compacting = False
 
+    def _lite_args(self) -> list[str]:
+        """The cheapest possible conversation: ~0.9k tokens of fixed context instead of ~11k."""
+        return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--include-partial-messages", "--system-prompt", self.prompt, "--model", self.model,
+                "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+                "--no-session-persistence"]
+
     def _args(self) -> list[str]:
+        if self.lite:
+            return self._lite_args()
         args = [
             "-p",
             "--input-format", "stream-json",
@@ -106,7 +122,7 @@ class ClaudeSession:
 
     def _outdated(self) -> bool:
         """Was a clear requested after this process started?"""
-        if self.worker:
+        if self.worker or self.lite:
             return False
         state = context.get()
         return state is not None and state["id"] != self._clear_id
@@ -114,6 +130,8 @@ class ClaudeSession:
     def _after_turn(self, session_id: str | None) -> bool:
         """Record clear progress. True if this process must not take more turns."""
         self._no_conversation = False
+        if self.lite:
+            return False
         if self.worker:
             if session_id:
                 self.session_id = session_id
@@ -142,11 +160,13 @@ class ClaudeSession:
         if self.proc and self.proc.returncode is None:
             return
         self._stderr.clear()
+        if self.lite:
+            Path(self.workdir).mkdir(parents=True, exist_ok=True)
         self.proc = await asyncio.create_subprocess_exec(
             self.cfg.claude_bin,
             *self._args(),
             cwd=self.workdir,
-            env=_env(),
+            env=_env(self.lite),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -199,12 +219,17 @@ class ClaudeSession:
     async def stream(self, text: str) -> AsyncIterator[str]:
         """Send one user turn; yield the reply sentence by sentence."""
         async with self._lock:
+            self._asked = text
             for attempt in range(2):
                 if self.proc and self._outdated():
                     await self.close()  # cleared while idle, e.g. from a terminal
                 await self.start()
                 assert self.proc and self.proc.stdin and self.proc.stdout
                 self.interrupted = False
+                if self.lite and self._fresh and self.recent:
+                    text = ("[Недавний разговор: " + " | ".join(f"он: {u} / ты: {a}" for u, a in self.recent)
+                            + "]\n" + text)
+                self._fresh = False
                 log.info("-> Claude: %s", text)
                 message = {"type": "user", "message": {"role": "user", "content": text}}
                 try:
@@ -263,7 +288,10 @@ class ClaudeSession:
                         finished = True
                         break
                 if finished:
-                    self._maybe_compact()
+                    if self.lite:
+                        await self._lite_housekeeping(" ".join(spoken))
+                    else:
+                        self._maybe_compact()
                     return
 
                 # The process ended without a result.
@@ -279,6 +307,15 @@ class ClaudeSession:
                     log.warning("Claude process exited (%s); restarting", err[-300:] or "no output")
                     continue
                 raise RuntimeError(err[-300:] or "Claude exited unexpectedly")
+
+    async def _lite_housekeeping(self, reply: str) -> None:
+        """Remember the last exchanges; when the chat grows, drop the process so it starts small again."""
+        self.recent.append((self._asked[:150], reply[:200]))
+        limit = self.cfg.friend_clear_tokens
+        if limit > 0 and self.context_tokens > limit:
+            log.info("Friend's chat is %d tokens: starting over with the last exchanges", self.context_tokens)
+            await self.close()
+            self._fresh = True
 
     def _maybe_compact(self) -> None:
         """A long conversation makes every later turn dearer: past the limit, save notes and start over."""

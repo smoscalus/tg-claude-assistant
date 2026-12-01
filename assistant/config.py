@@ -78,6 +78,25 @@ def direct_worker_prompt(project: str, base: str, name: str) -> str:
     )
 
 
+def friend_prompt(name: str, boss: str, ru: bool) -> str:
+    """The friend's whole system prompt. Keep it tiny: it is sent with every turn."""
+    if ru:
+        return (
+            f"Ты {name} — весёлый друг владельца в телефонном разговоре. Болтай по-русски, живо, на «ты», "
+            "шути, поддерживай безумные идеи. Ответ: 1–2 коротких предложения, без markdown, списков, "
+            f"эмодзи (это озвучка). Ты ничего не делаешь и не знаешь про проекты. Если просят сформулировать "
+            f"идею для {boss} — начни с «Идея для {boss}:» и дай её в 1–2 фразах. Чтобы вернуть {boss}, "
+            f"надо сказать «верни {boss}». Твоё имя в речи могут исказить, это нормально."
+        )
+    return (
+        f"You are {name}, the owner's cheerful friend on a phone call. Chat lively and casually, joke, "
+        "back crazy ideas. Reply in 1-2 short sentences, no markdown, lists or emoji (it is spoken). "
+        f"You do nothing and know nothing about projects. If asked to formulate an idea for {boss}, start "
+        f"with \"Idea for {boss}:\" and give it in 1-2 sentences. To get {boss} back the user says "
+        f"\"bring back {boss}\"."
+    )
+
+
 def script_cmd(name: str) -> str:
     """Shell command that runs scripts/<name> with the project's Python."""
     venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -140,7 +159,7 @@ def orchestrator_prompt() -> str:
         "ask for that in the task when a written result is useful, e.g. a test report.\n"
         "The user can talk to a worker directly: the phone system itself handles phrases like "
         "'switch me to the worker of project X'. If such a request reaches you in other words, run "
-        f"{script_cmd('switch.py')} project NAME  and reply with at most a few words; the call is "
+        f"{script_cmd('switch.py')} project NAME  (or `friend` instead of `project NAME` for the chat friend) and reply with at most a few words; the call is "
         "switched after your reply. If it says the worker is busy, say so and offer to pass a message "
         "with tell.\n"
         "When a worker finishes, the assistant phones the user with its summary automatically. "
@@ -231,6 +250,15 @@ class Config:
     worker_tts_voice: str
     worker_piper_voice: str
     worker_tts_speed: float
+    friend_name: str
+    friend_prompt: str
+    friend_model: str
+    friend_tts_engine: str
+    friend_tts_voice: str
+    friend_piper_voice: str
+    friend_tts_speed: float
+    friend_pitch: float        # raises the Piper voice (1.0 = unchanged): the funny part
+    friend_clear_tokens: int   # restart the friend's conversation past this size (0 = never)
 
     whisper_model: str
     whisper_device: str
@@ -335,6 +363,8 @@ def load_config(require_telegram: bool = True) -> Config:
     base_prompt = _get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
     safety = power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""
     orchestrator = _bool("ORCHESTRATOR", False)
+    ru = (_get("WHISPER_LANGUAGE") or "").lower() == "ru"
+    friend = _get("FRIEND_NAME", "Зяблик" if ru else "Finch")
 
     tmp_dir = PROJECT_ROOT / "tmp"
     tmp_dir.mkdir(exist_ok=True)
@@ -364,6 +394,15 @@ def load_config(require_telegram: bool = True) -> Config:
         worker_tts_voice=_get("WORKER_TTS_VOICE", "en-US-AriaNeural"),
         worker_piper_voice=_get("WORKER_PIPER_VOICE"),
         worker_tts_speed=float(_get("WORKER_TTS_SPEED") or _get("TTS_SPEED", "1.0")),
+        friend_name=friend,
+        friend_prompt=_get("FRIEND_PROMPT") or friend_prompt(friend, name, ru),
+        friend_model=_get("FRIEND_MODEL", "haiku"),
+        friend_tts_engine=_get("FRIEND_TTS_ENGINE", "piper" if ru else "edge").lower(),
+        friend_tts_voice=_get("FRIEND_TTS_VOICE", "ru-RU-SvetlanaNeural" if ru else "en-US-AnaNeural"),
+        friend_piper_voice=_get("FRIEND_PIPER_VOICE", "ru_RU-ruslan-medium" if ru else ""),
+        friend_tts_speed=float(_get("FRIEND_TTS_SPEED", "1.05")),
+        friend_pitch=float(_get("FRIEND_PITCH", "1.22")),
+        friend_clear_tokens=int(_get("FRIEND_CLEAR_TOKENS", "3500")),
         persona=persona,
         assistant_name=name,
         whisper_model=_get("WHISPER_MODEL", "small"),

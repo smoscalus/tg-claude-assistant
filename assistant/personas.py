@@ -1,6 +1,6 @@
-"""Who is speaking on the phone: the orchestrator (Jarvis) or a project worker.
+"""Who is speaking on the phone: the orchestrator (Jarvis), a project worker or the friend.
 
-The speaker is `None` for the orchestrator, or the project name for a worker.
+The speaker is `None` for the orchestrator, the project name for a worker, or FRIEND.
 This module also recognises "switch me to ..." phrases locally, so switching is
 instant and costs no tokens; unusual wording still reaches Claude, which can run
 scripts/switch.py.
@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import difflib
 import re
+
+FRIEND = "@friend"  # the speaker id of the friend (never a project name)
 
 PHRASES = {
     "en": {
@@ -23,6 +25,9 @@ PHRASES = {
                 "conversation. Dictate a message and I'll pass it on.",
         "talking": "The worker of project {project} is still finishing your previous request. Try again a bit later.",
         "limit": "All worker slots are taken, so I can't connect the worker of project {project} right now.",
+        "friend_intro": "This is {friend}!",
+        "friend_listening": "Hey! What's up?",
+        "still_friend": "{friend} is still on the line.",
     },
     "ru": {
         "intro": "Говорит {name}.",
@@ -35,17 +40,22 @@ PHRASES = {
                 "Продиктуйте сообщение, и я ему передам.",
         "talking": "Работник проекта {project} ещё выполняет вашу прошлую просьбу. Попробуйте чуть позже.",
         "limit": "Все места для работников заняты, поэтому соединить с работником проекта {project} сейчас не могу.",
+        "friend_intro": "Привет, это {friend}!",
+        "friend_listening": "Ну что, рассказывай!",
+        "still_friend": "На линии по-прежнему {friend}.",
     },
 }
 
 
 def phrase(cfg, key: str, project: str = "") -> str:
     lang = "ru" if cfg.whisper_language == "ru" else "en"
-    return PHRASES[lang][key].format(name=cfg.assistant_name, project=project)
+    return PHRASES[lang][key].format(name=cfg.assistant_name, project=project, friend=cfg.friend_name)
 
 
 def intro(cfg, speaker: str | None) -> str:
     """How a speaker introduces themselves (INTRO_TEXT / WORKER_INTRO_TEXT)."""
+    if speaker == FRIEND:
+        return phrase(cfg, "friend_intro")
     template = cfg.worker_intro_text if speaker else cfg.intro_text
     if not template:
         return phrase(cfg, "worker_intro" if speaker else "intro", speaker or "")
@@ -57,15 +67,27 @@ def introduced(cfg, speaker: str | None, text: str) -> str:
 
 
 # ---------------------------------------------------------------- switching
+# Speech recognition mangles the friend's name ("зяблика", "за блик", "зяблек", "ябликом" ...).
+_FRIEND = r"(?:и?з[яеиа] ?б[лр][иыея][кгхч]\w*|[яи]б[лр]ик\w*|зябл\w*|zy?[aei]+bl?[iy]c?k\w*)"
+_FRIEND_WORDS = r"(?:болтать|поболтать|поговорить|пообщаться|поболтаем|поговорим|пообщаемся)"
+_TO_FRIEND = (
+    r"(?:свяж\w+|переключ\w+|соедин\w+|дай(?:те)?|позови(?:те)?|включи(?:те)?|верни(?:те)?|набери(?:те)?) "
+    r"(?:(?:меня|мне|нас|обратно|снова) )*(?:(?:к|на|с|со) )?(?:(?:меня|мне|нас|обратно|снова) )*{name}",
+    r"(?:хочу|давай(?:те)?|можно) (?:\w+ )?" + _FRIEND_WORDS + r" (?:с|со) {name}",
+    r"{name} (?:на связь|ты где|ты тут|вернись|привет)",
+    r"(?:switch|connect|put|give|get|take|bring back) (?:(?:me|us|back) )*(?:to |with )?{name}",
+)
+
 _FILLER = r"(?:(?:так|ну|а|и|всё|все|ладно|хорошо|окей|ок|теперь|пожалуйста|можешь|давай|please|ok|okay|now) )*"
 _TAIL = r"(?: (?:обратно|пожалуйста|снова|на связь|please|back))*"
 _JARVIS = r"(?:д?жарвис\w*|ярвис\w*|jarvis)"
-_SELF = r"(?:(?:меня|мне|нас|обратно|снова|me|back) )*"
+_SELF = r"(?:(?:меня|мне|нас|обратно|снова|пожалуйста|me|back) )*"
 
 _TO_MAIN = (
-    (r"(?:верни(?:те|сь)?|позови(?:те)?|дай(?:те)?|переключи(?:те|сь)?|соедини(?:те)?|включи(?:те)?|"
+    (r"(?:верни(?:те|сь)?|позови(?:те)?|дай(?:те)?|переключи(?:те|сь)?|соедини(?:те)?|свяжи(?:те)?|включи(?:те)?|"
      rf"хочу (?:вернуться|поговорить)) {_SELF}(?:(?:к|на|с|со) )?{_SELF}{{name}}"),
     r"{name} (?:вернись|ты где|на связь)",
+    rf"(?:верни(?:те)?|вернуть|давай(?:те)?|обратно к|вернись к) {_SELF}(?:(?:к|на|с|со) )?{{name}}",
     rf"(?:switch|connect|take|get|put|give) {_SELF}(?:to )?{{name}}",
     r"back to {name}",
 )
@@ -112,8 +134,8 @@ def match_project(spoken: str, projects: list[dict], threshold: float = 0.72) ->
     return projects[scored[0][1]]
 
 
-def parse_switch(text: str, name: str, projects: list[dict]) -> tuple[str, str | None] | None:
-    """("main", None), ("worker", project name) or None if this is ordinary speech.
+def parse_switch(text: str, name: str, projects: list[dict], friend: str = "Зяблик") -> tuple[str, str | None] | None:
+    """("main", None), ("worker", project name), ("friend", FRIEND) or None if this is ordinary speech.
 
     Only a phrase that is nothing but the request counts, so "give Jarvis this
     task: ..." is left alone.
@@ -125,6 +147,12 @@ def parse_switch(text: str, name: str, projects: list[dict]) -> tuple[str, str |
     for pattern in _TO_MAIN:
         if re.fullmatch(_FILLER + pattern.replace("{name}", names) + _TAIL, plain):
             return "main", None
+    friends = _FRIEND
+    if _plain(friend) and not re.fullmatch(_FRIEND, _plain(friend)):
+        friends = rf"(?:{_FRIEND}|{re.escape(_plain(friend))}\w*)"
+    for pattern in _TO_FRIEND:
+        if re.fullmatch(_FILLER + pattern.replace("{name}", friends) + _TAIL, plain):
+            return "friend", FRIEND
     for pattern, threshold in _TO_WORKER:
         m = re.fullmatch(_FILLER + pattern, plain)
         if not m:

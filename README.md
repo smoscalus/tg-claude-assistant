@@ -201,6 +201,23 @@ The native Russian online voice, `ru-RU-DmitryNeural`, is also very clear, but t
 from some networks. Then you only hear the Piper fallback, so test it first. Keep `PIPER_VOICE` different from
 `WORKER_PIPER_VOICE`, or the two sound the same while the online service is down.
 
+**The friend (Zyablik).** A third, very cheap character for chatting and crazy ideas. Say "connect me to Zyablik"
+(«свяжи меня с Зябликом», «переключи на Зяблика»; misheard spellings like "за блик" or "яблика" work too) and
+"bring back Jarvis" («верни Джарвиса»). He runs on Haiku with no tools, no settings, no MCP, no memory files and
+no history of Jarvis: about 0.9k tokens of fixed context per turn instead of about 11k, and one-to-two sentence
+answers. His chat restarts small (keeping only the last three exchanges) once it passes `FRIEND_CLEAR_TOKENS`,
+and ends with the call. His voice is the Piper `ruslan` voice raised by `FRIEND_PITCH` (a cartoon-like chirp that
+stays clear). Ask "formulate an idea for Jarvis" («сформулируй идею для Джарвиса») and he states it in a sentence
+or two; it is saved and Jarvis gets it as a note in his next turn, even if you hang up in between.
+
+| Setting | Meaning |
+|---|---|
+| `FRIEND_NAME` | His name (default Зяблик / Finch). |
+| `FRIEND_MODEL` | `haiku` by default. |
+| `FRIEND_PROMPT` | Replace his system prompt (keep it tiny). |
+| `FRIEND_TTS_ENGINE` / `FRIEND_TTS_VOICE` / `FRIEND_PIPER_VOICE` / `FRIEND_TTS_SPEED` / `FRIEND_PITCH` | His voice (Piper `ru_RU-ruslan-medium`, speed 1.05, pitch 1.22 by default). |
+| `FRIEND_CLEAR_TOKENS` | Restart his chat past this size (default 3500, 0 = never). |
+
 **Who calls.** Reminders, watches, low disk space, plan limits, power outages and Stop-hook reports come from Jarvis.
 A finished worker's report comes from that worker, in the workers' voice. When you call, Jarvis answers. Every call
 begins with the introduction.

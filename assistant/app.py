@@ -21,7 +21,7 @@ from .claude_bridge import summarize_for_speech
 from .config import Config
 from .outages import PROVIDERS, Outage, OutageWatcher
 from .outbox import Outbox
-from .personas import introduced
+from .personas import FRIEND, introduced
 from .stt import SpeechToText
 from .tts import TextToSpeech, clean_for_speech, truncate
 from .watchdog import Watchdog
@@ -268,7 +268,7 @@ class Assistant:
         """`target` is a project name, or empty for the orchestrator."""
         if not self.session:
             return {"ok": False, "error": "there is no call to switch"}
-        if target:
+        if target and target != FRIEND:
             project = roster.find_project(target)
             if not project:
                 known = ", ".join(p["name"] for p in roster.projects()) or "none"

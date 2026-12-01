@@ -57,6 +57,8 @@ class Voice:
     edge: str
     piper: str
     speed: float
+    pitch: float = 1.0      # Piper only: >1 raises the voice (and the speed is compensated)
+    edge_pitch: str = ""    # edge-tts only, e.g. "+30Hz"; empty = TTS_PITCH
 
 
 class PiperTTS:
@@ -102,9 +104,25 @@ class PiperTTS:
         from piper import SynthesisConfig
 
         model = self.load(voice.piper)
-        config = SynthesisConfig(length_scale=1.0 / max(voice.speed, 0.1))
-        with wave.open(str(out), "wb") as w:
-            model.synthesize_wav(text, w, syn_config=config)
+        pitch = max(voice.pitch, 0.5)
+        config = SynthesisConfig(length_scale=pitch * (1.0 if pitch == 1.0 else 1.09) / max(voice.speed, 0.1))  # 1.09: measured, pauses do not stretch
+        if pitch == 1.0:
+            with wave.open(str(out), "wb") as w:
+                model.synthesize_wav(text, w, syn_config=config)
+            return
+        # Writing the same samples with a higher sample rate plays them higher AND faster;
+        # the longer length_scale above slows the speech back down.
+        tmp = out.with_suffix(".src.wav")
+        try:
+            with wave.open(str(tmp), "wb") as w:
+                model.synthesize_wav(text, w, syn_config=config)
+            with wave.open(str(tmp), "rb") as src, wave.open(str(out), "wb") as dst:
+                dst.setnchannels(src.getnchannels())
+                dst.setsampwidth(src.getsampwidth())
+                dst.setframerate(round(src.getframerate() * pitch))
+                dst.writeframes(src.readframes(src.getnframes()))
+        finally:
+            tmp.unlink(missing_ok=True)
 
     async def synthesize(self, text: str, voice: Voice) -> Path:
         out = self.cfg.tmp_dir / f"tts_{uuid.uuid4().hex}.wav"
@@ -134,8 +152,11 @@ class TextToSpeech:
         self._sem = asyncio.Semaphore(1)
         self._edge_down_until = 0.0
 
-    def voice(self, worker: bool = False) -> Voice:
+    def voice(self, worker: bool = False, friend: bool = False) -> Voice:
         cfg = self.cfg
+        if friend:
+            return Voice(cfg.friend_tts_engine, cfg.friend_tts_voice, cfg.friend_piper_voice or cfg.piper_voice,
+                         cfg.friend_tts_speed, cfg.friend_pitch if cfg.friend_piper_voice else 1.0, "+30Hz")
         if worker:
             return Voice(cfg.worker_tts_engine, cfg.worker_tts_voice, cfg.worker_piper_voice or cfg.piper_voice,
                          cfg.worker_tts_speed)
@@ -145,20 +166,20 @@ class TextToSpeech:
         """Preload the local voices so the first phrase isn't delayed."""
         if not self.piper.installed():
             return
-        for worker in (False, True):
-            name = self.voice(worker).piper
+        for kind in ("main", "worker", "friend"):
+            name = self.voice(kind == "worker", kind == "friend").piper
             if not name:
                 continue
             try:
                 self.piper.load(name)
             except Exception as e:  # noqa: BLE001
-                if not worker:
+                if kind == "main":
                     raise
-                log.error("Could not load the workers' voice %s (%s); using the main voice", name, e)
-                self.cfg.worker_piper_voice = ""
+                log.error("Could not load the %s voice %s (%s); using the main voice", kind, name, e)
+                setattr(self.cfg, f"{kind}_piper_voice", "")
 
-    async def synthesize(self, text: str, worker: bool = False) -> Path:
-        voice = self.voice(worker)
+    async def synthesize(self, text: str, worker: bool = False, friend: bool = False) -> Path:
+        voice = self.voice(worker, friend)
         has_piper = bool(voice.piper) and self.piper.installed()
         async with self._sem:
             use_piper = voice.engine == "piper" or time.monotonic() < self._edge_down_until
@@ -181,7 +202,8 @@ class TextToSpeech:
                 rate = self.cfg.tts_rate
                 if rate in ("", "+0%") and voice.speed != 1.0:
                     rate = f"{round((voice.speed - 1) * 100):+d}%"
-                communicate = edge_tts.Communicate(text, voice.edge, rate=rate, pitch=self.cfg.tts_pitch)
+                communicate = edge_tts.Communicate(text, voice.edge, rate=rate,
+                                                   pitch=voice.edge_pitch or self.cfg.tts_pitch)
                 timeout = self.EDGE_TIMEOUT + len(text) * self.EDGE_TIMEOUT_PER_CHAR
                 await asyncio.wait_for(communicate.save(str(out)), timeout=timeout)
                 return out

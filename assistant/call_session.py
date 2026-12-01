@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -84,6 +85,8 @@ class CallSession:
         self.task: asyncio.Task | None = None
         self.main = ClaudeSession(app.cfg)
         self.worker: DirectWorker | None = None
+        self.friend: ClaudeSession | None = None  # the friend's chat, kept for the whole call
+        self.on_friend = False                    # the friend is on the line now
         self.pending_switch: str | None = None  # asked for during a turn; "" = the orchestrator
         self.connected = False
         self.busy = False          # a Claude turn is in progress
@@ -102,10 +105,14 @@ class CallSession:
     @property
     def claude(self) -> ClaudeSession:
         """The conversation that answers the owner now."""
+        if self.on_friend and self.friend:
+            return self.friend
         return self.worker.claude if self.worker else self.main
 
     @property
     def speaker(self) -> str | None:
+        if self.on_friend:
+            return personas.FRIEND
         return self.worker.project if self.worker else None
 
     # ------------------------------------------------------------------ audio in
@@ -173,7 +180,8 @@ class CallSession:
                 pass
 
     def _synthesize(self, text: str, speaker: str | None):
-        return self.app.tts.synthesize(text, worker=speaker is not None)
+        return self.app.tts.synthesize(text, worker=speaker not in (None, personas.FRIEND),
+                                       friend=speaker == personas.FRIEND)
 
     async def speak(self, text: str, speaker: str | None = None) -> None:
         """Say `text` in the voice of `speaker`."""
@@ -237,6 +245,36 @@ class CallSession:
         self.context = None  # it was meant for the worker
         await self._drop_worker()
 
+    def _enter_friend(self) -> None:
+        if not self.friend:
+            self.friend = ClaudeSession(self.cfg, workdir=str(self.cfg.tmp_dir / "friend"), worker=True, lite=True,
+                                        prompt=self.cfg.friend_prompt, model=self.cfg.friend_model)
+        self.on_friend = True
+        asyncio.create_task(self.friend.start())
+
+    def _leave_friend(self) -> None:
+        """Back from the friend: Jarvis learns that the chat happened (the ideas come from the store)."""
+        if self.on_friend:
+            self.on_friend = False
+            self._add_main_note(f"[Note: until now the user was chatting with their friend {self.cfg.friend_name}, "
+                                "a separate light assistant; you did not hear it. Don't comment unless asked.]")
+
+    def _take_ideas(self) -> str | None:
+        """Ideas the friend formulated for Jarvis, as a note (they are delivered once)."""
+        ideas = store.load(store.IDEAS)
+        if not ideas:
+            return None
+        store.replace(store.IDEAS, [])
+        lines = "\n".join(f"- {i['text']}" for i in ideas)
+        return (f"[Note: your user's friend {self.cfg.friend_name} formulated these ideas for you. Mention them "
+                f"briefly, say you noted them, and act only if the user asks:\n{lines}]")
+
+    def _remember_idea(self, reply: str) -> None:
+        """Keep the friend's idea when it was asked for ("Идея для Джарвиса: ...")."""
+        m = re.search(r"(?:идея|idea) (?:для|for) [^:\-—]{1,25}[:\-—]\s*(.+)", reply, re.I | re.S)
+        if m:
+            store.add(store.IDEAS, {"text": m[1].strip()[:600]})
+
     def _refusal(self, project: str, reason: str, busy: dict | None) -> str:
         """Brief the orchestrator on a failed switch; return what it should say."""
         extra = (f" If the user dictates a message for that worker, pass it on with agents.py tell {busy['id']}."
@@ -249,11 +287,18 @@ class CallSession:
         """Hand the call to the worker of project `target`, or back to the orchestrator (None)."""
         log.info("Switching to %s", f"the worker of {target}" if target else self.cfg.assistant_name)
         listening = personas.phrase(self.cfg, "listening")
+        if target == personas.FRIEND:
+            if not self.on_friend:
+                await self._leave_worker()
+                self._enter_friend()
+            await self.introduce(personas.FRIEND, personas.phrase(self.cfg, "friend_listening"))
+            return
+        self._leave_friend()
         if target is None:
             await self._leave_worker()
             await self.introduce(None, listening)
             return
-        if self.speaker and self.speaker.lower() == target.lower():
+        if self.worker and self.worker.project.lower() == target.lower():
             await self.introduce(self.speaker, listening)
             return
         await self._leave_worker()
@@ -300,6 +345,11 @@ class CallSession:
             await self.speak(text, speaker)
             return
         await self.introduce(speaker, text)
+        if speaker and self.on_friend:  # a worker reported: Jarvis hears of it when he is back
+            self._add_main_note(f"[Note: during this call the worker of project {speaker} reported: \"{text[:600]}\"]")
+        if self.on_friend:
+            await self.speak(personas.phrase(self.cfg, "still_friend"), personas.FRIEND)
+            return
         if self.speaker:
             await self.speak(personas.phrase(self.cfg, "still_worker", self.speaker), self.speaker)
             return
@@ -318,9 +368,15 @@ class CallSession:
         claude, speaker = self.claude, self.speaker  # fixed for the whole turn
         notes = [self.context]
         self.context = None
-        if not speaker:
+        if speaker == personas.FRIEND:
+            # Notes are for Jarvis; the friend gets nothing but what the user said.
+            if notes[0]:
+                self._add_main_note(notes[0])
+            notes = []
+        elif not speaker:
             notes.append(self.main_note)
             self.main_note = None
+            notes.append(self._take_ideas())
         prompt = "\n\n".join([*filter(None, notes), user_text])
 
         async def produce() -> None:
@@ -357,10 +413,15 @@ class CallSession:
             await asyncio.gather(produce(), consume())
         finally:
             self.busy = False
-        worker = self.worker
+        if speaker == personas.FRIEND:
+            self._remember_idea(" ".join(reply))
+        worker = self.worker if speaker != personas.FRIEND else None
         if worker:
             worker.last = f'user: "{user_text[:200]}", worker: "{" ".join(reply)[-500:]}"'
-        if self.closed:
+        if self.closed and speaker == personas.FRIEND:
+            self.app.detached.discard(self)
+            await self._shutdown()
+        elif self.closed:
             # The owner hung up while Claude was working: it kept going, now report back
             # (unless it was paused, e.g. for a power-outage warning).
             self.app.detached.discard(self)
@@ -447,11 +508,11 @@ class CallSession:
 
     async def handle_phrase(self, text: str) -> None:
         """One thing the owner said: a request to switch, or a turn for whoever is on the line."""
-        if self.cfg.orchestrator:
-            wanted = personas.parse_switch(text, self.cfg.assistant_name, roster.projects())
-            if wanted:
-                await self.switch(wanted[1])
-                return
+        wanted = personas.parse_switch(text, self.cfg.assistant_name,
+                                       roster.projects() if self.cfg.orchestrator else [], self.cfg.friend_name)
+        if wanted:
+            await self.switch(wanted[1])
+            return
         await self.respond(text)
         if self.pending_switch is not None and not self.closed:
             target, self.pending_switch = self.pending_switch or None, None
@@ -460,6 +521,8 @@ class CallSession:
     async def _shutdown(self) -> None:
         await self._drop_worker()
         await self.main.close()
+        if self.friend:
+            await self.friend.close()
 
     async def close(self, hang_up: bool) -> None:
         if self.closed:
@@ -468,7 +531,7 @@ class CallSession:
         self.ended_at = time.monotonic()
         self.listening = False
         self.play_done.set()
-        if self.busy:
+        if self.busy and not self.on_friend:
             # Let Claude finish the current task; respond() reports the result.
             log.info("Call ended while Claude is working; it will finish and report back")
             self.app.detached.add(self)
