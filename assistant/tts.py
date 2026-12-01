@@ -150,7 +150,7 @@ class TextToSpeech:
         # The edge-tts service tends to drop parallel connections from one IP,
         # so synthesize one phrase at a time (still ahead of playback).
         self._sem = asyncio.Semaphore(1)
-        self._edge_down_until = 0.0
+        self._edge_down_until: dict[str, float] = {}  # per edge voice: one speaker's hiccup must not change another's voice
 
     def voice(self, worker: bool = False, friend: bool = False) -> Voice:
         cfg = self.cfg
@@ -182,7 +182,7 @@ class TextToSpeech:
         voice = self.voice(worker, friend)
         has_piper = bool(voice.piper) and self.piper.installed()
         async with self._sem:
-            use_piper = voice.engine == "piper" or time.monotonic() < self._edge_down_until
+            use_piper = voice.engine == "piper" or time.monotonic() < self._edge_down_until.get(voice.edge, 0.0)
             if use_piper and has_piper:
                 return await self.piper.synthesize(text, voice)
             try:
@@ -192,7 +192,7 @@ class TextToSpeech:
                     raise
                 log.warning("edge-tts unavailable (%s); using Piper for the next %d min",
                             type(e).__name__, self.FALLBACK_COOLDOWN // 60)
-                self._edge_down_until = time.monotonic() + self.FALLBACK_COOLDOWN
+                self._edge_down_until[voice.edge] = time.monotonic() + self.FALLBACK_COOLDOWN
                 return await self.piper.synthesize(text, voice)
 
     async def _edge(self, text: str, voice: Voice, attempts: int) -> Path:
