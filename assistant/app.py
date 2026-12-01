@@ -177,6 +177,10 @@ class Assistant:
         if not session.connected:
             await self.send_text(f"🔔 {introduced(self.cfg, None, text)}")
 
+    async def pause_detached_workers(self) -> list[str]:
+        """Pause requests project workers are still finishing after the owner hung up."""
+        return [s.speaker for s in list(self.detached) if s.speaker and await s.claude.interrupt()]
+
     def _start_outage_watcher(self) -> None:
         provider = self.cfg.outage_provider
         if not provider:
@@ -337,7 +341,7 @@ class Assistant:
                 await self._idle.wait()
             else:
                 self._start_outage_watcher()
-                Watchdog(self.cfg, self.notify).start()
+                Watchdog(self.cfg, self.notify, self.pause_detached_workers).start()
                 asyncio.create_task(self.outbox.run())
                 log.info("Ready. Call this account from your main account to talk to Claude.")
                 while not (self._restart_requested and not self.session and not self.detached):

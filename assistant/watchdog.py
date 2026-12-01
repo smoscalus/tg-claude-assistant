@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import store, usage
+from . import roster, store, usage
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -25,16 +25,22 @@ PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".download", ".opdownloa
 FILE_STABLE_SECONDS = 60
 DISK_CHECK_SECONDS = 300
 USAGE_CHECK_SECONDS = 300
+# Check more often near the limit, so that fast spending doesn't run far past the threshold:
+# (percent points still to go, seconds between checks).
+USAGE_NEAR = ((10, 60), (25, 120))
 
 Notify = Callable[[str, str | None], Awaitable[None]]
+PauseCalls = Callable[[], Awaitable[list[str]]]
 
 
 class Watchdog:
     TICK = 15
 
-    def __init__(self, cfg: Config, notify: Notify):
+    def __init__(self, cfg: Config, notify: Notify, pause_calls: PauseCalls | None = None):
         self.cfg = cfg
         self.notify = notify
+        self.pause_calls = pause_calls  # pauses phone requests still running after a hang-up
+        self._usage_interval = USAGE_CHECK_SECONDS
         self._file_seen: dict[str, tuple[int, float]] = {}  # watch id -> (size, since)
         self._disk_alerted: set[str] = set()
         self._last_disk_check = float("-inf")
@@ -58,7 +64,7 @@ class Watchdog:
         if self.cfg.disk_min_free_gb > 0 and time.monotonic() - self._last_disk_check >= DISK_CHECK_SECONDS:
             self._last_disk_check = time.monotonic()
             await asyncio.to_thread(self._check_disks)
-        if 0 < self.cfg.usage_warn_percent <= 100 and time.monotonic() - self._last_usage_check >= USAGE_CHECK_SECONDS:
+        if 0 < self.cfg.usage_warn_percent <= 100 and time.monotonic() - self._last_usage_check >= self._usage_interval:
             self._last_usage_check = time.monotonic()
             await asyncio.to_thread(self._check_usage)
 
@@ -139,30 +145,75 @@ class Watchdog:
 
     # ------------------------------------------------- Claude plan limits
     def _check_usage(self) -> None:
+        """At the threshold: pause the workers (no model involved), then phone the owner."""
         try:
             windows = usage.fetch(self.cfg.claude_bin)
         except Exception as e:  # noqa: BLE001 - offline, logged out...: try again later
             log.warning("Claude usage check failed: %s", e)
-            return
+            return  # the interval stays: still short if we were close to the threshold
         now = datetime.now()
-        alerted = store.load(store.USAGE_ALERTS)
-        for a in alerted:  # forget windows that have already reset
-            if datetime.fromisoformat(a["until"]) < now:
+        alerted = []
+        for a in store.load(store.USAGE_ALERTS):
+            if datetime.fromisoformat(a["until"]) < now:  # forget windows that have already reset
                 store.remove(store.USAGE_ALERTS, a["id"])
-        warned = {a["key"] for a in alerted}
-        lang = self.cfg.whisper_language or "en"
+            else:
+                alerted.append(a)
+        crossed, to_go = [], []
         for w in windows.values():
-            if w.used < self.cfg.usage_warn_percent or w.key in warned:
+            if w.resets_at and w.resets_at < now:
+                continue  # old cached numbers of a window that is over
+            if any(self._same_window(a, w) for a in alerted):
                 continue
-            # One call per window: the key changes only when the limit resets.
+            if w.used < self.cfg.usage_warn_percent:
+                to_go.append(self.cfg.usage_warn_percent - w.used)
+                continue
+            # Once per window.
             until = w.resets_at or now + timedelta(hours=1)
             store.add(store.USAGE_ALERTS, {"key": w.key, "until": until.isoformat()})
-            name = "5-hour" if w.kind == "five_hour" else "weekly"
-            reset = f", resetting at {w.resets_at:%Y-%m-%d %H:%M} local time" if w.resets_at else ""
-            self.loop_call(usage.warning(w, lang, now),
-                           f"[Note: you just phoned the user because their {name} Claude plan limit is "
-                           f"{w.used:.0f}% used ({w.left:.0f}% left){reset}. You advised pausing work "
-                           "until it resets; help them decide (e.g. stop running workers).]")
+            crossed.append(w)
+        margin = min(to_go, default=float("inf"))
+        self._usage_interval = next((sec for near, sec in USAGE_NEAR if margin <= near), USAGE_CHECK_SECONDS)
+        if crossed:
+            self._pause_and_call(crossed, now)
+
+    @staticmethod
+    def _same_window(alert: dict, w: usage.Window) -> bool:
+        """Is `alert` about this window? The reported reset time can differ slightly between checks."""
+        if alert["key"].split("@")[0] != w.kind:
+            return False
+        return not w.resets_at or abs(w.resets_at - datetime.fromisoformat(alert["until"])) < timedelta(minutes=30)
+
+    def _pause_and_call(self, crossed: list[usage.Window], now: datetime) -> None:
+        paused = roster.pause_workers()
+        resumable = {w["id"] for w in roster.workers() if w.get("session_id")}
+        names = [w["project"] for w in paused]
+        if self.pause_calls:
+            try:
+                names += asyncio.run_coroutine_threadsafe(self.pause_calls(), self._loop).result(timeout=15)
+            except Exception:  # noqa: BLE001 - the call must still happen
+                log.exception("Could not pause the phone requests")
+        names = list(dict.fromkeys(names))
+        log.info("Usage limit: paused %s", ", ".join(names) or "nothing")
+
+        lang = self.cfg.whisper_language or "en"
+        text = " ".join([*(usage.warning(w, lang, now) for w in crossed), usage.paused_text(names, lang)])
+        limits = "; ".join(
+            f"{'5-hour' if w.kind == 'five_hour' else 'weekly'} limit {w.used:.0f}% used ({w.left:.0f}% left)"
+            + (f", resetting at {w.resets_at:%Y-%m-%d %H:%M} local time" if w.resets_at else "")
+            for w in crossed)
+        stopped = "; ".join(
+            f"worker {w['id']} in {w['project']}"
+            + ("" if w["id"] in resumable else
+               f" (no saved conversation yet, so start it again with its task: {w['task'][:300]})")
+            for w in paused) or "none"
+        phone = ", ".join(n for n in names if n not in {w["project"] for w in paused})
+        self.loop_call(text, (
+            f"[Note: you just phoned the user because of their Claude plan: {limits}. The system itself "
+            f"has already paused the running work. Background workers paused: {stopped}."
+            + (f" Phone requests paused in projects: {phone}." if phone else "")
+            + " Resume only when the user asks: `agents.py tell ID \"continue\"` goes on in the same "
+              "conversation. While some limit is left they may want something else, e.g. to shut down "
+              "the computer.]"))
 
     def start(self) -> asyncio.Task:
         self._loop = asyncio.get_running_loop()

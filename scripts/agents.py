@@ -29,11 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import psutil  # noqa: E402
 
 from assistant import roster, store  # noqa: E402
 from assistant.config import load_config  # noqa: E402
-from assistant.roster import ACTIVE, alive, projects, workers  # noqa: E402
+from assistant.roster import ACTIVE, projects, workers  # noqa: E402
 
 
 # ------------------------------------------------------------------ projects
@@ -184,15 +183,7 @@ def cmd_stop(a) -> None:
     if w["status"] not in ACTIVE:
         print(f"Worker {w['id']} is not running ({w['status']}).")
         return
-    store.update(store.WORKERS, w["id"], status="stopping")
-    pid = w.get("claude_pid")
-    if alive(pid):
-        proc = psutil.Process(pid)
-        for p in [*proc.children(recursive=True), proc]:
-            try:
-                p.kill()
-            except psutil.NoSuchProcess:
-                pass
+    roster.stop_worker(w["id"])
     print(f"Stopping worker {w['id']}.")
 
 

@@ -17,7 +17,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import ipc, store
+from . import ipc, roster, store
 from .config import INTERNAL_ENV_FLAG, load_config, notify_prompt
 from .personas import introduced
 
@@ -66,8 +66,13 @@ def run_turn(cfg, w: dict, prompt: str, logf) -> tuple[str, bool]:
     proc = subprocess.Popen(args, cwd=w["path"], env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=logf)
     store.update(store.WORKERS, w["id"], claude_pid=proc.pid)
-    proc.stdin.write(prompt.encode("utf-8"))
-    proc.stdin.close()
+    if _get(w["id"]).get("status") == "stopping":  # stopped while claude was starting
+        roster.kill_tree(proc.pid)
+    try:
+        proc.stdin.write(prompt.encode("utf-8"))
+        proc.stdin.close()
+    except OSError:
+        pass  # it was killed; the output below just ends
 
     result, ok = "", False
     for line in proc.stdout:
@@ -104,10 +109,14 @@ def main() -> None:
     with open(store.WORKER_LOGS / f"{worker_id}.log", "a", encoding="utf-8") as logf:
         while True:
             w = _get(worker_id)
+            if w.get("status") == "stopping":  # stopped before this turn began
+                store.update(store.WORKERS, worker_id, status="stopped",
+                             finished=datetime.now().isoformat(timespec="seconds"))
+                return
             pending = w.get("pending") or []
             prompt = "\n\n".join(pending) if pending else w["task"]
             store.update(store.WORKERS, worker_id, status="running", pending=[],
-                         runner_pid=os.getpid(), turn_started=datetime.now().isoformat(timespec="seconds"))
+                         runner_pid=os.getpid(), claude_pid=None, turn_started=datetime.now().isoformat(timespec="seconds"))
             _log(logf, f"=== task: {prompt}")
             try:
                 result, ok = run_turn(cfg, w, prompt, logf)

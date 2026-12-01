@@ -35,7 +35,7 @@ out the result.
 - **Computer watchdog.** Say "call me when the render finishes" or "...when this download is done", and you get a
   call when it's ready. It also calls when a drive is running out of space.
 - **Claude plan limits.** Ask "how much of the five-hour limit is left?" or "...of the weekly limit?" and hear the
-  same numbers as `/usage` in Claude Code. The assistant also calls you when a limit is 90% used.
+  same numbers as `/usage` in Claude Code. At 90% used, the assistant pauses the project workers and calls you.
 - **Fresh start on request.** Say "clear the context" or "start with a clean slate", and the next turn begins a new,
   empty conversation, so a long history stops costing tokens.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
@@ -275,10 +275,18 @@ python scripts/usage.py week
 python scripts/usage.py all
 ```
 
-The text is in Russian when `WHISPER_LANGUAGE=ru`, otherwise in English. Every 5 minutes the watchdog checks the limits.
-When either one reaches `USAGE_WARN_PERCENT` (default `90`; `0` turns it off), the assistant calls you once per limit
-window: it says which limit is nearly used up, how much is left and when it resets, and suggests pausing work. It
-calls again only after that limit has reset and filled up again.
+The text is in Russian when `WHISPER_LANGUAGE=ru`, otherwise in English. The watchdog checks the limits every
+5 minutes, every 2 minutes within 25 points of the threshold, and every minute within 10 points.
+When either one reaches `USAGE_WARN_PERCENT` (default `90`, i.e. 10% left; `0` turns it off), the assistant acts by
+itself, without a model call:
+
+1. It pauses every running project worker, including one still finishing a phone request after you hung up.
+   A worker you are talking to on the current call, and Jarvis's own tasks, are not paused.
+2. It calls you: which limit is nearly used up, how much is left, when it resets and what was paused. While some limit
+   is left, you can ask for something else, such as shutting down the computer.
+
+This happens once per limit window. Nothing resumes by itself: ask Jarvis to continue, or run
+`python scripts/agents.py tell ID "continue"`, and the worker goes on in the same conversation.
 
 How it works: Claude Code keeps an OAuth token in `~/.claude/.credentials.json` (the macOS keychain on a Mac). The
 assistant sends it to the usage endpoint `/usage` itself uses, and never prints or logs it. The endpoint allows only a

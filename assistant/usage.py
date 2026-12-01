@@ -308,9 +308,23 @@ def warning(w: Window, lang: str = "en", now: datetime | None = None) -> str:
                 f"{_pct(w.used, lang)}, осталось {_pct(w.left, lang)}.")
         if w.resets_at:
             text += f" Сброс {_when(w.resets_at, now, lang)}."
-        return text + " Советую остановить работу до сброса."
+        return text
     state = "used up" if w.left < 0.5 else "almost used up"
     text = f"Heads up! {NAMES[lang][w.kind]} of your Claude plan is {state}: {_pct(w.used, lang)} used, {_pct(w.left, lang)} left."
     if w.resets_at:
         text += f" It resets {_when(w.resets_at, now, lang)}."
-    return text + " I suggest pausing work until then."
+    return text
+
+
+def paused_text(projects: list[str], lang: str = "en") -> str:
+    """What was paused, and what the owner can still do."""
+    names = ", ".join(projects)
+    if lang.startswith("ru"):
+        done = (f"Я поставил на паузу работу в проектах: {names}. Сам возобновлять не буду, "
+                "по вашей просьбе работа продолжится с того же места." if projects else
+                "Запущенных работников не было, останавливать некого.")
+        return done + " Пока лимит ещё есть, можно, например, попросить меня выключить компьютер."
+    done = (f"I paused the work in these projects: {names}. I won't resume it myself; "
+            "it continues where it stopped when you ask." if projects else
+            "No workers were running, so there was nothing to pause.")
+    return done + " While some limit is left, you can ask for something else, such as shutting down the computer."

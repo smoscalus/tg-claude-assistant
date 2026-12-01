@@ -7,6 +7,7 @@ project, and it counts towards ORCH_MAX_WORKERS.
 
 from __future__ import annotations
 
+import logging
 import os
 
 import psutil
@@ -14,6 +15,8 @@ import psutil
 from . import store
 
 ACTIVE = ("starting", "running", "stopping")
+
+log = logging.getLogger(__name__)
 
 
 def alive(pid: int | None) -> bool:
@@ -36,6 +39,44 @@ def workers() -> list[dict]:
             w["status"] = "failed"
             store.update(store.WORKERS, w["id"], status="failed", result="The worker process died.")
     return items
+
+
+def stop_worker(worker_id: str) -> None:
+    """Stop a background worker. Its saved conversation stays, so `agents.py tell` can resume it."""
+    store.update(store.WORKERS, worker_id, status="stopping")
+    # Read after marking it: the runner checks the mark after storing a new claude_pid,
+    # so one of the two always sees the other.
+    pid = next((w.get("claude_pid") for w in store.load(store.WORKERS) if w["id"] == worker_id), None)
+    if alive(pid):
+        kill_tree(pid)
+
+
+def kill_tree(pid: int) -> None:
+    try:
+        proc = psutil.Process(pid)
+        tree = [*proc.children(recursive=True), proc]
+    except psutil.NoSuchProcess:
+        return
+    for p in tree:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
+def pause_workers() -> list[dict]:
+    """Stop every running background worker; returns the ones that were stopped."""
+    paused = []
+    for w in workers():
+        if w["status"] not in ("starting", "running"):
+            continue
+        try:
+            stop_worker(w["id"])
+        except Exception:  # noqa: BLE001 - one failure must not leave the others running
+            log.exception("Could not stop worker %s", w["id"])
+            continue
+        paused.append(w)
+    return paused
 
 
 def voice_lines() -> list[dict]:
