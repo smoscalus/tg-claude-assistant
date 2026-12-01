@@ -28,6 +28,9 @@ out the result.
 - **Power-outage warnings.** The assistant watches your utility's hourly outage schedule and calls you a few minutes
   before the power goes off. Claude tasks started from a call are paused, so you can decide what to do: save or commit
   work, shut the computer down, or carry on. If you don't answer, you get a text message.
+- **Two characters, two voices.** The main assistant (Jarvis) and the project workers sound different, and every call
+  starts by saying who is speaking. You can talk to a project's worker directly and come back to Jarvis. See
+  [Two voices](#two-voices-jarvis-and-the-project-workers).
 - **Voice reminders.** Say "remind me in an hour to call mom", and the assistant phones you at that time.
 - **Computer watchdog.** Say "call me when the render finishes" or "...when this download is done", and you get a
   call when it's ready. It also calls when a drive is running out of space.
@@ -159,11 +162,55 @@ How it behaves:
 | `WHISPER_COMPUTE_TYPE` | On GTX 10xx/16xx (no tensor cores) use `int8_float32`: about 5x faster than the `float16` default there. |
 | `TTS_ENGINE` | `edge` uses online Microsoft voices: best quality, about 1 s per phrase, and the service sometimes rate-limits. `piper` uses local voices: about 0.15 s per phrase and works offline. If `PIPER_VOICE` is set, Piper also takes over automatically when edge-tts fails. |
 | `TTS_VOICE` / `PIPER_VOICE` | Voice for each engine: run `edge-tts --list-voices`, or see [Piper voices](https://huggingface.co/rhasspy/piper-voices). Piper voices download on first use. |
-| `VOICE_PERSONA` / `ASSISTANT_NAME` | `mascot` makes Claude a playful mascot that talks about itself by name ("Claude finished it! What's next?"), with simple words and accurate facts. Task reports are retold in the same style when `ANNOUNCE_SUMMARIZE=true`. |
+| `VOICE_PERSONA` / `ASSISTANT_NAME` | `ASSISTANT_NAME` (default `Jarvis`) is the main assistant's name. `serious` makes it calm and businesslike; `mascot` makes it a playful mascot that talks about itself by name ("Jarvis finished it! What's next?"). Task reports are retold in the same style when `ANNOUNCE_SUMMARIZE=true`. |
+| `INTRO_TEXT` / `WORKER_INTRO_TEXT` | How the assistant and a worker introduce themselves, with `{name}` and `{project}`. Empty uses the built-in Russian or English phrase. |
+| `WORKER_TTS_VOICE` / `WORKER_PIPER_VOICE` / `WORKER_TTS_SPEED` | The workers' voice for each engine, and its speed (empty = `TTS_SPEED`). |
 | `CALLBACK_MIN_SECONDS` | Hang up mid-task: a result that comes within this many seconds is sent as a text message, a later one gets a callback. |
 | `POWER_ACTION_RULES` / `POWER_ACTION_DELAY` | Voice confirmation and a delay for shutdown, restart and sleep. Set `POWER_ACTION_RULES=false` to turn the rules off. |
 | `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |
 | `VAD_THRESHOLD` | Raise it if background noise triggers replies, lower it if you aren't heard. |
+
+## Two voices: Jarvis and the project workers
+
+There are two kinds of speakers:
+
+| Who | Introduces itself as | Voice |
+|---|---|---|
+| The main assistant, who runs all the workers (`ASSISTANT_NAME`) | "This is Jarvis." | `TTS_VOICE` / `PIPER_VOICE` |
+| A project worker (no name) | "This is the worker of project *shop*." | `WORKER_TTS_VOICE` / `WORKER_PIPER_VOICE` |
+
+A Russian setup that is easy to tell apart on the phone, with a low male voice and a female one:
+
+```ini
+ASSISTANT_NAME=Джарвис
+VOICE_PERSONA=serious
+INTRO_TEXT=Говорит {name}.
+WORKER_INTRO_TEXT=Говорит работник проекта {project}.
+PIPER_VOICE=ru_RU-ruslan-medium          # edge: TTS_VOICE=ru-RU-DmitryNeural
+WORKER_PIPER_VOICE=ru_RU-irina-medium    # edge: WORKER_TTS_VOICE=ru-RU-SvetlanaNeural
+```
+
+**Who calls.** Reminders, watches, low disk space, plan limits, power outages and Stop-hook reports come from Jarvis.
+A finished worker's report comes from that worker, in the workers' voice. When you call, Jarvis answers. Every call
+begins with the introduction.
+
+**Talking to a worker directly** (orchestrator mode). Say "switch me to the worker of project *shop*" (in Russian,
+«переключи меня на работника проекта shop»), and "back to Jarvis" («верни Джарвиса»). The assistant recognises these
+phrases itself, so switching is instant and costs no tokens. If you word it differently, Claude runs
+`scripts/switch.py` and the call switches after its reply.
+
+- The worker's conversation is the saved one in the project folder: that of its latest worker, or else the folder's
+  most recent Claude conversation. A later `agents.py tell` continues with what you said on the phone.
+- It uses `ORCH_WORKER_MODEL`, or `CLAUDE_MODEL` if that is empty.
+- A worker that is busy with a task doesn't get a second, parallel conversation. Jarvis says so, and you can dictate a
+  message that Jarvis passes on with `tell`.
+- A direct conversation counts towards `ORCH_MAX_WORKERS`, and no background worker can start in that project while
+  it lasts.
+- **Who answers next:** after a worker's report call, that worker stays on the line until you ask for Jarvis. It says
+  so. If it can't (it is busy again, or all slots are taken), Jarvis says that he takes over. Every new call you make
+  starts with Jarvis.
+- If someone else has news during a call (a reminder, another worker's report), they introduce themselves in their own
+  voice, and then you hear who is still on the line. That doesn't switch the conversation.
 
 ## Power-outage warnings
 
@@ -347,7 +394,9 @@ assistant/
   call_session.py   one live call: VAD → STT → Claude → TTS
   claude_bridge.py  claude -p --continue wrapper
   context.py        "clear the context" state
-  stt.py / tts.py   faster-whisper / edge-tts
+  personas.py       who is speaking, introductions, "switch me to ..." phrases
+  roster.py         projects, workers and direct phone conversations
+  stt.py / tts.py   faster-whisper / edge-tts or Piper, two voices
   config.py         settings from .env
 hooks/stop_call.py  Claude Code Stop hook
 setup.py            interactive setup wizard

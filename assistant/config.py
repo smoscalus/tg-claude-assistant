@@ -42,6 +42,42 @@ def mascot_persona(name: str) -> str:
     )
 
 
+def identity_prompt(name: str) -> str:
+    """Who the orchestrator is on the phone."""
+    return (
+        f"\n\nYour name is {name}. You are the user's main assistant, in charge of all project "
+        f"workers. When you refer to yourself by name, say {name}, never Claude, even if earlier "
+        "turns of this conversation or old notes used another name or personality. The phone system "
+        "introduces you at the start of each call and when the user switches back to you, so don't "
+        "introduce or greet yourself again."
+    )
+
+
+def serious_persona() -> str:
+    """Calm, businesslike personality (VOICE_PERSONA=serious)."""
+    return (
+        "\n\nPersonality: serious and confident, like an experienced chief of staff. Speak in the "
+        "first person, calmly and to the point. No jokes, no mascot manner, no cheering. State facts "
+        "and recommendations plainly, and say so when you are not sure."
+    )
+
+
+def direct_worker_prompt(project: str, base: str, name: str) -> str:
+    """Voice prompt for a project worker the user is talking to directly."""
+    return (
+        f"{base}\n\nYou are the worker of project \"{project}\" and the user has switched the call to "
+        "you directly. This is your own conversation in the project folder: you remember your work "
+        "there and may keep working on it when asked. You have no name: never call yourself Claude "
+        f"or {name}; if needed, say you are the worker of project {project}. Speak in the first "
+        "person, calmly and businesslike. The phone system introduces you, so don't introduce "
+        f"yourself. {name} is the orchestrator who manages all workers; you don't.\n"
+        f"If the user asks to go back to {name} (or to another project's worker) in words that "
+        f"reached you, run {script_cmd('switch.py')} jarvis  (or: ... project NAME) and reply with "
+        "at most a few words; the call is switched after your reply.\n"
+        + notify_prompt()
+    )
+
+
 def script_cmd(name: str) -> str:
     """Shell command that runs scripts/<name> with the project's Python."""
     venv = PROJECT_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -105,6 +141,11 @@ def orchestrator_prompt() -> str:
         f"- Stop: {agents} stop ID\n"
         "Workers can send the user Telegram messages and files themselves (notify.py, see above); "
         "ask for that in the task when a written result is useful, e.g. a test report.\n"
+        "The user can talk to a worker directly: the phone system itself handles phrases like "
+        "'switch me to the worker of project X'. If such a request reaches you in other words, run "
+        f"{script_cmd('switch.py')} project NAME  and reply with at most a few words; the call is "
+        "switched after your reply. If it says the worker is busy, say so and offer to pass a message "
+        "with tell.\n"
         "When a worker finishes, the assistant phones the user with its summary automatically. "
         "Tell the user briefly what you started; don't wait for workers to finish."
     )
@@ -185,6 +226,13 @@ class Config:
     voice_prompt: str
     persona: str
     assistant_name: str
+    orchestrator: bool
+    intro_text: str            # empty = built-in phrase for the language
+    worker_intro_text: str
+    worker_voice_prompt: str   # base prompt for direct talks with a worker
+    worker_tts_voice: str
+    worker_piper_voice: str
+    worker_tts_speed: float
 
     whisper_model: str
     whisper_device: str
@@ -282,7 +330,11 @@ def load_config(require_telegram: bool = True) -> Config:
             )
 
     persona = _get("VOICE_PERSONA").lower()
-    name = _get("ASSISTANT_NAME", "Claude")
+    name = _get("ASSISTANT_NAME", "Jarvis")
+    persona_prompt = {"mascot": mascot_persona(name), "serious": serious_persona()}.get(persona, "")
+    base_prompt = _get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
+    safety = power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""
+    orchestrator = _bool("ORCHESTRATOR", False)
 
     tmp_dir = PROJECT_ROOT / "tmp"
     tmp_dir.mkdir(exist_ok=True)
@@ -298,11 +350,19 @@ def load_config(require_telegram: bool = True) -> Config:
         claude_workdir=_path(_get("CLAUDE_WORKDIR", str(PROJECT_ROOT))),
         claude_timeout=int(_get("CLAUDE_TIMEOUT", "600")),
         claude_model=_get("CLAUDE_MODEL"),
-        voice_prompt=_get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
-        + (mascot_persona(name) if persona == "mascot" else "")
+        voice_prompt=base_prompt
+        + identity_prompt(name)
+        + persona_prompt
         + tools_prompt()
-        + (orchestrator_prompt() if _bool("ORCHESTRATOR", False) else "")
-        + (power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""),
+        + (orchestrator_prompt() if orchestrator else "")
+        + safety,
+        orchestrator=orchestrator,
+        intro_text=_get("INTRO_TEXT"),
+        worker_intro_text=_get("WORKER_INTRO_TEXT"),
+        worker_voice_prompt=base_prompt + safety,
+        worker_tts_voice=_get("WORKER_TTS_VOICE", "en-US-AriaNeural"),
+        worker_piper_voice=_get("WORKER_PIPER_VOICE"),
+        worker_tts_speed=float(_get("WORKER_TTS_SPEED") or _get("TTS_SPEED", "1.0")),
         persona=persona,
         assistant_name=name,
         whisper_model=_get("WHISPER_MODEL", "small"),
@@ -311,7 +371,7 @@ def load_config(require_telegram: bool = True) -> Config:
         whisper_language=_get("WHISPER_LANGUAGE") or None,
         models_dir=_path(_get("MODELS_DIR", "models")),
         tts_engine=_get("TTS_ENGINE", "edge").lower(),
-        tts_voice=_get("TTS_VOICE", "en-US-AriaNeural"),
+        tts_voice=_get("TTS_VOICE", "en-GB-RyanNeural"),
         piper_voice=_get("PIPER_VOICE"),
         tts_rate=_get("TTS_RATE", "+0%"),
         tts_pitch=_get("TTS_PITCH", "+0Hz"),
@@ -340,8 +400,8 @@ def load_config(require_telegram: bool = True) -> Config:
         usage_warn_percent=float(_get("USAGE_WARN_PERCENT", "90")),
         orch_max_workers=int(_get("ORCH_MAX_WORKERS", "2")),
         orch_worker_model=_get("ORCH_WORKER_MODEL"),
-        worker_done_text=_get("WORKER_DONE_TEXT", "The worker in {project} has finished. {result}"),
-        worker_failed_text=_get("WORKER_FAILED_TEXT", "The worker in {project} ran into a problem. {result}"),
+        worker_done_text=_get("WORKER_DONE_TEXT", "The task is done. {result}"),
+        worker_failed_text=_get("WORKER_FAILED_TEXT", "I ran into a problem. {result}"),
         announce_projects=parse_projects(_get("ANNOUNCE_PROJECTS")),
         announce_enabled=_bool("ANNOUNCE_ENABLED", True),
         announce_min_task_seconds=float(_get("ANNOUNCE_MIN_TASK_SECONDS", "0")),

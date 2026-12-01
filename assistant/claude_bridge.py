@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from . import context
 from .config import INTERNAL_ENV_FLAG, Config
@@ -41,8 +41,19 @@ class ClaudeSession:
     # Sessions with a running process; after a hang-up there can be more than one.
     _live: set[ClaudeSession] = set()
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, *, workdir: str | None = None, prompt: str | None = None,
+                 model: str | None = None, worker: bool = False, session_id: str | None = None,
+                 on_session_id: Callable[[str], None] | None = None):
+        """By default: the orchestrator's conversation. With `worker=True`: a direct
+        conversation with a project worker, resumed by `session_id` (or the latest
+        one in `workdir`), which "clear the context" doesn't touch."""
         self.cfg = cfg
+        self.workdir = workdir or str(cfg.claude_workdir)
+        self.prompt = cfg.voice_prompt if prompt is None else prompt
+        self.model = cfg.claude_model if model is None else model
+        self.worker = worker
+        self.session_id = session_id
+        self.on_session_id = on_session_id
         self.proc: asyncio.subprocess.Process | None = None
         self._stderr: collections.deque[str] = collections.deque(maxlen=50)
         self._no_conversation = False  # there is nothing to --continue or --resume
@@ -60,10 +71,14 @@ class ClaudeSession:
             "--verbose",
             "--include-partial-messages",
             "--dangerously-skip-permissions",
-            "--append-system-prompt", self.cfg.voice_prompt,
+            "--append-system-prompt", self.prompt,
         ]
-        if self.cfg.claude_model:
-            args += ["--model", self.cfg.claude_model]
+        if self.model:
+            args += ["--model", self.model]
+        if self.worker:
+            if self._no_conversation:
+                return args
+            return args + (["--resume", self.session_id] if self.session_id else ["--continue"])
         state = context.get()
         self._clear_id = state["id"] if state else None
         if self._no_conversation:
@@ -77,12 +92,20 @@ class ClaudeSession:
 
     def _outdated(self) -> bool:
         """Was a clear requested after this process started?"""
+        if self.worker:
+            return False
         state = context.get()
         return state is not None and state["id"] != self._clear_id
 
     def _after_turn(self, session_id: str | None) -> bool:
         """Record clear progress. True if this process must not take more turns."""
         self._no_conversation = False
+        if self.worker:
+            if session_id:
+                self.session_id = session_id
+                if self.on_session_id:
+                    self.on_session_id(session_id)
+            return False
         state = context.get()
         if not state:
             return False
@@ -90,7 +113,8 @@ class ClaudeSession:
             return True  # asked to clear during this turn
         if session_id:
             old_alive = any(
-                s is not self and s._clear_id != self._clear_id and s.proc and s.proc.returncode is None
+                s is not self and not s.worker and s._clear_id != self._clear_id
+                and s.proc and s.proc.returncode is None
                 for s in self._live
             )
             context.started(state["id"], session_id, keep_pin=old_alive)
@@ -107,7 +131,7 @@ class ClaudeSession:
         self.proc = await asyncio.create_subprocess_exec(
             self.cfg.claude_bin,
             *self._args(),
-            cwd=str(self.cfg.claude_workdir),
+            cwd=self.workdir,
             env=_env(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -230,6 +254,7 @@ class ClaudeSession:
                 if attempt == 0 and not spoken and "no conversation" in err.lower():
                     log.info("No conversation to continue yet; starting a new one")
                     self._no_conversation = True
+                    self.session_id = None
                     continue
                 if attempt == 0 and not spoken:
                     log.warning("Claude process exited (%s); restarting", err[-300:] or "no output")
@@ -244,21 +269,27 @@ class ClaudeSession:
         return None
 
 
-async def summarize_for_speech(cfg: Config, text: str) -> str:
+async def summarize_for_speech(cfg: Config, text: str, worker: bool = False) -> str:
     """Condense a task report for reading aloud.
 
     Runs in a throwaway directory without --continue so it never becomes the
     "most recent conversation" of the real working directory.
     """
     style = ""
-    if cfg.persona == "mascot":
-        name = cfg.assistant_name
+    name = cfg.assistant_name
+    if worker:
+        style = (" Speak in the first person as the project worker who did the task: calm and businesslike, "
+                 "without giving yourself a name and without greeting or introducing yourself.")
+    elif cfg.persona == "mascot":
         style = (
             f" Speak as {name}, a cheerful mascot: talk about yourself in the third person "
             f"by name (e.g. \"{name} finished ...!\"), playful and warm, simple everyday words "
             "instead of jargon, but keep every fact accurate. You may end with a short question "
             "about what to do next."
         )
+    elif cfg.persona == "serious":
+        style = (f" Speak as {name}: calm, confident and businesslike, no jokes, without greeting "
+                 "or introducing yourself.")
     prompt = (
         "Rewrite the following report of a finished coding task as a short "
         "spoken summary of two or three sentences, in the same language as "

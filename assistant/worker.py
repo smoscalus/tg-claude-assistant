@@ -14,18 +14,23 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 from . import ipc, store
 from .config import INTERNAL_ENV_FLAG, load_config, notify_prompt
+from .personas import introduced
 
 WORKER_PROMPT = (
-    "You are a worker agent started by the user's voice assistant (the orchestrator). "
+    "You are a worker agent started by the user's voice assistant (the orchestrator, Jarvis). "
+    "You have no name: you are the worker of this project. "
     "Work autonomously on the task in this project; only stop to ask if you are truly blocked. "
     "Finish with a short plain-language summary: what you did, what is left, and anything "
     "the user has to decide.\n"
-    "The user will hear that summary by phone. To send something better read than heard "
-    "(a test report, a log, a list), message them in Telegram:\n"
+    "The user will hear that summary by phone in your voice, after the phone system says which "
+    "project's worker is speaking: write it in the first person and don't introduce yourself. "
+    "To send something better read than heard (a test report, a log, a list), message them in "
+    "Telegram:\n"
 ) + notify_prompt()
 
 
@@ -124,7 +129,22 @@ def main() -> None:
     text = cfg.worker_done_text.format(project=w["project"], result=result or "no summary")
     if not ok:
         text = cfg.worker_failed_text.format(project=w["project"], result=result or "no details")
-    ipc.send(cfg.ipc_host, cfg.ipc_port, cfg.ipc_token, "announce", text=text)
+    report(cfg, w, text)
+
+
+def report(cfg, w: dict, text: str, attempts: int = 12, pause: float = 5.0) -> None:
+    """Ask the assistant to phone this report in the workers' voice.
+
+    It may be restarting (a task can ask for that), so try for a while, then
+    leave a Telegram message in the outbox for when it is back.
+    """
+    for attempt in range(attempts):
+        if ipc.send(cfg.ipc_host, cfg.ipc_port, cfg.ipc_token, "announce", text=text,
+                    project=w["project"], worker_id=w["id"]):
+            return
+        if attempt < attempts - 1:
+            time.sleep(pause)
+    store.add(store.OUTBOX, {"kind": "text", "text": f"📞 {introduced(cfg, w['project'], text)}"})
 
 
 if __name__ == "__main__":

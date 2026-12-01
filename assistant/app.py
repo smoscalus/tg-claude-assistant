@@ -15,11 +15,13 @@ from pyrogram.types import LinkPreviewOptions
 from pytgcalls import PyTgCalls, filters
 from pytgcalls.types import ChatUpdate, Direction, StreamEnded, StreamFrames
 
+from . import roster, store
 from .call_session import CALL_RATE, CallSession
 from .claude_bridge import summarize_for_speech
 from .config import Config
 from .outages import PROVIDERS, Outage, OutageWatcher
 from .outbox import Outbox
+from .personas import introduced
 from .stt import SpeechToText
 from .tts import TextToSpeech, clean_for_speech, truncate
 from .watchdog import Watchdog
@@ -50,6 +52,7 @@ class Assistant:
         self.silence_path = cfg.tmp_dir / "silence.mp3"
         self._idle = asyncio.Event()
         self._idle.set()
+        self._ready = asyncio.Event()  # Telegram and the models are up: calls can be made
         self.outbox = Outbox(self._outbox_text, self._outbox_file)
         self._register_handlers()
 
@@ -85,15 +88,20 @@ class Assistant:
                     session.feed(frame.frame)
 
     # ---------------------------------------------------------------- sessions
-    def _start_session(self, outgoing: bool, first_text: str | None, context: str | None = None) -> CallSession:
-        if self.detached:
-            # A task from an earlier call is still running in this same conversation;
-            # without this note the new call's Claude would start doing it again.
-            note = ("[Note: a task you started in the previous call is still running in the background "
-                    "(you may not see it if the context was cleared since). Do not redo it; if asked, say it is in progress "
-                    "and that you will call back when it is done.]")
-            context = f"{context}\n{note}" if context else note
-        session = CallSession(self, self.cfg.owner_id, outgoing, first_text, context)
+    def _start_session(self, outgoing: bool, first_text: str | None, context: str | None = None,
+                       caller: str | None = None, caller_id: str | None = None) -> CallSession:
+        # A task from an earlier call may still be running; without a note the new
+        # call's Claude would start doing it again.
+        notes = []
+        if any(s.speaker is None for s in self.detached):
+            notes.append("[Note: a task you started in the previous call is still running in the background "
+                         "(you may not see it if the context was cleared since). Do not redo it; if asked, say "
+                         "it is in progress and that you will call back when it is done.]")
+        for project in sorted({s.speaker for s in self.detached if s.speaker}):
+            notes.append(f"[Note: the worker of project {project} is still finishing a request the user made "
+                         "to it by phone earlier; it will call back when done. Don't start that work again.]")
+        session = CallSession(self, self.cfg.owner_id, outgoing, first_text, context,
+                              caller=caller, caller_id=caller_id, main_note="\n".join(notes) or None)
         self.session = session
         self._idle.clear()
         session.task = asyncio.create_task(session.run())
@@ -104,26 +112,29 @@ class Assistant:
             self.session = None
             self._idle.set()
 
-    async def announce(self, text: str) -> None:
-        """Tell the owner something by voice: in the current call, or by calling."""
+    async def announce(self, text: str, project: str | None = None, worker_id: str | None = None) -> None:
+        """Tell the owner something by voice: in the current call, or by calling.
+
+        With `project`, it is that project's worker reporting, in the workers' voice.
+        """
         if not self.cfg.announce_enabled or not text.strip():
             return
         if self.cfg.announce_summarize:
-            text = await summarize_for_speech(self.cfg, text)
+            text = await summarize_for_speech(self.cfg, text, worker=project is not None)
         spoken = truncate(clean_for_speech(text), self.cfg.announce_max_chars)
-        if self.cfg.announce_prefix:
+        if self.cfg.announce_prefix and not project:
             spoken = f"{self.cfg.announce_prefix} {spoken}"
 
         if self.session:
-            self.session.announce(spoken)
+            self.session.announce(spoken, project)
             return
-        session = self._start_session(outgoing=True, first_text=spoken)
+        session = self._start_session(outgoing=True, first_text=spoken, caller=project, caller_id=worker_id)
         await session.task
         if not session.connected:
             # Missed / declined: leave the summary as a regular message instead.
             reason = type(session.connect_error).__name__ if session.connect_error else "no answer"
             log.info("Owner unreachable (%s); sending text instead", reason)
-            await self.send_text(f"📞 {spoken}")
+            await self.send_text(f"📞 {introduced(self.cfg, project, spoken)}")
 
     async def alert_outage(self, outage: Outage) -> None:
         """Power goes off soon: pause Claude's work, call the owner, ask what to do."""
@@ -152,7 +163,7 @@ class Assistant:
         session = self._start_session(outgoing=True, first_text=text, context=context(paused))
         await session.task
         if not session.connected:
-            await self.send_text(f"⚡ {text}")
+            await self.send_text(f"⚡ {introduced(self.cfg, None, text)}")
 
     async def notify(self, text: str, context: str | None = None) -> None:
         """Tell the owner something by phone (reminders, watchdog events)."""
@@ -164,7 +175,7 @@ class Assistant:
         session = self._start_session(outgoing=True, first_text=text, context=context)
         await session.task
         if not session.connected:
-            await self.send_text(f"🔔 {text}")
+            await self.send_text(f"🔔 {introduced(self.cfg, None, text)}")
 
     def _start_outage_watcher(self) -> None:
         provider = self.cfg.outage_provider
@@ -196,7 +207,8 @@ class Assistant:
         await self.client.send_document(self.cfg.owner_peer, path, caption=caption, force_document=True,
                                         parse_mode=ParseMode.DISABLED)
 
-    async def report_after_hangup(self, reply: str, finished_after: float) -> None:
+    async def report_after_hangup(self, reply: str, finished_after: float, project: str | None = None,
+                                  worker_id: str | None = None) -> None:
         """Claude finished a turn after the owner hung up.
 
         A reply that arrived within a few seconds was just conversation
@@ -207,9 +219,13 @@ class Assistant:
             return
         log.info("Claude finished %.0fs after hang-up", finished_after)
         if finished_after < self.cfg.callback_min_seconds:
-            await self.send_text(reply)
+            await self.send_text(introduced(self.cfg, project, reply) if project else reply)
         else:
-            await self.announce(reply)
+            await self.announce(reply, project, worker_id)
+
+    async def _announce_when_ready(self, text: str, project: str | None, worker_id: str | None) -> None:
+        await self._ready.wait()  # a report can arrive while the assistant is still starting
+        await self.announce(text, project, worker_id)
 
     # ---------------------------------------------------------------- IPC
     async def _handle_ipc(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -231,8 +247,11 @@ class Assistant:
                 self.outbox.wake.set()
                 response = {"ok": True}
             elif req.get("action") == "announce":
-                asyncio.create_task(self.announce(str(req.get("text", ""))))
+                asyncio.create_task(self._announce_when_ready(
+                    str(req.get("text", "")), req.get("project") or None, req.get("worker_id") or None))
                 response = {"ok": True}
+            elif req.get("action") == "switch":  # scripts/switch.py: hand the call over
+                response = self._switch_request(str(req.get("target", "")))
             else:
                 response = {"ok": False, "error": "unknown action"}
         except Exception as e:  # noqa: BLE001
@@ -240,6 +259,23 @@ class Assistant:
         writer.write((json.dumps(response) + "\n").encode("utf-8"))
         await writer.drain()
         writer.close()
+
+    def _switch_request(self, target: str) -> dict:
+        """`target` is a project name, or empty for the orchestrator."""
+        if not self.session:
+            return {"ok": False, "error": "there is no call to switch"}
+        if target:
+            project = roster.find_project(target)
+            if not project:
+                known = ", ".join(p["name"] for p in roster.projects()) or "none"
+                return {"ok": False, "error": f"unknown project {target!r}; known: {known}"}
+            target = project["name"]
+            busy = roster.busy_worker(target)
+            if busy:
+                return {"ok": False, "error": f"the worker of {target} is busy with a task (id {busy['id']}); "
+                                              "pass messages with agents.py tell"}
+        self.session.request_switch(target or None)
+        return {"ok": True}
 
     # ---------------------------------------------------------------- startup
     def _make_silence(self) -> None:
@@ -292,6 +328,8 @@ class Assistant:
         me = await self.client.get_me()
         log.info("Logged in as %s (id %s)", me.first_name, me.id)
         await self._resolve_owner()
+        store.replace(store.VOICE_LINES, [])  # no call is open yet
+        self._ready.set()
 
         try:
             if announce_text is not None:

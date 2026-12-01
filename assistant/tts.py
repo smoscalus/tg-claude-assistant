@@ -7,9 +7,11 @@ import logging
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 
 import edge_tts
@@ -47,25 +49,32 @@ def truncate(text: str, max_chars: int) -> str:
     return (cut[: end + 1] if end > max_chars // 2 else cut.rsplit(" ", 1)[0] + "...").strip()
 
 
+@dataclass(frozen=True)
+class Voice:
+    """The voice settings of one speaker."""
+
+    edge: str
+    piper: str
+    speed: float
+
+
 class PiperTTS:
     """Local neural TTS (https://github.com/OHF-Voice/piper1-gpl). Fast, offline."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self._voice = None
+        self._voices: dict = {}  # name -> loaded PiperVoice
+        self._load_lock = threading.Lock()
 
-    @property
-    def available(self) -> bool:
-        if not self.cfg.piper_voice:
-            return False
+    @staticmethod
+    def installed() -> bool:
         try:
             import piper  # noqa: F401
         except ImportError:
             return False
         return True
 
-    def _model_path(self) -> Path:
-        name = self.cfg.piper_voice
+    def _model_path(self, name: str) -> Path:
         if name.endswith(".onnx") and Path(name).is_file():
             return Path(name)
         voice_dir = self.cfg.models_dir / "piper"
@@ -79,33 +88,36 @@ class PiperTTS:
             )
         return path
 
-    def load(self) -> None:
-        if self._voice is None:
-            from piper import PiperVoice
+    def load(self, name: str):
+        with self._load_lock:
+            if name not in self._voices:
+                from piper import PiperVoice
 
-            self._voice = PiperVoice.load(str(self._model_path()))
-            log.info("Piper voice %s loaded", self.cfg.piper_voice)
+                self._voices[name] = PiperVoice.load(str(self._model_path(name)))
+                log.info("Piper voice %s loaded", name)
+            return self._voices[name]
 
-    def _synthesize(self, text: str, out: Path) -> None:
+    def _synthesize(self, text: str, voice: Voice, out: Path) -> None:
         from piper import SynthesisConfig
 
-        self.load()
-        config = SynthesisConfig(length_scale=1.0 / max(self.cfg.tts_speed, 0.1))
+        model = self.load(voice.piper)
+        config = SynthesisConfig(length_scale=1.0 / max(voice.speed, 0.1))
         with wave.open(str(out), "wb") as w:
-            self._voice.synthesize_wav(text, w, syn_config=config)
+            model.synthesize_wav(text, w, syn_config=config)
 
-    async def synthesize(self, text: str) -> Path:
+    async def synthesize(self, text: str, voice: Voice) -> Path:
         out = self.cfg.tmp_dir / f"tts_{uuid.uuid4().hex}.wav"
-        await asyncio.to_thread(self._synthesize, text, out)
+        await asyncio.to_thread(self._synthesize, text, voice, out)
         return out
 
 
 class TextToSpeech:
     """edge-tts (online, best quality) or Piper (local), with automatic fallback.
 
-    If edge-tts fails and a Piper voice is configured, Piper is used straight
-    away and for the next few minutes, instead of waiting on a struggling
-    online service for every phrase.
+    There are two voices: the orchestrator's and the project workers'. If
+    edge-tts fails and a Piper voice is configured, Piper is used straight away
+    and for the next few minutes, instead of waiting on a struggling online
+    service for every phrase.
     """
 
     EDGE_ATTEMPTS = 2
@@ -120,34 +132,53 @@ class TextToSpeech:
         self._sem = asyncio.Semaphore(1)
         self._edge_down_until = 0.0
 
-    def load(self) -> None:
-        """Preload the local voice so the first phrase isn't delayed."""
-        if self.piper.available:
-            self.piper.load()
+    def voice(self, worker: bool = False) -> Voice:
+        cfg = self.cfg
+        if worker:
+            return Voice(cfg.worker_tts_voice, cfg.worker_piper_voice or cfg.piper_voice, cfg.worker_tts_speed)
+        return Voice(cfg.tts_voice, cfg.piper_voice, cfg.tts_speed)
 
-    async def synthesize(self, text: str) -> Path:
+    def load(self) -> None:
+        """Preload the local voices so the first phrase isn't delayed."""
+        if not self.piper.installed():
+            return
+        for worker in (False, True):
+            name = self.voice(worker).piper
+            if not name:
+                continue
+            try:
+                self.piper.load(name)
+            except Exception as e:  # noqa: BLE001
+                if not worker:
+                    raise
+                log.error("Could not load the workers' voice %s (%s); using the main voice", name, e)
+                self.cfg.worker_piper_voice = ""
+
+    async def synthesize(self, text: str, worker: bool = False) -> Path:
+        voice = self.voice(worker)
+        has_piper = bool(voice.piper) and self.piper.installed()
         async with self._sem:
             use_piper = self.cfg.tts_engine == "piper" or time.monotonic() < self._edge_down_until
-            if use_piper and self.piper.available:
-                return await self.piper.synthesize(text)
+            if use_piper and has_piper:
+                return await self.piper.synthesize(text, voice)
             try:
-                return await self._edge(text, attempts=self.EDGE_ATTEMPTS if self.piper.available else 4)
+                return await self._edge(text, voice, attempts=self.EDGE_ATTEMPTS if has_piper else 4)
             except Exception as e:  # noqa: BLE001
-                if not self.piper.available:
+                if not has_piper:
                     raise
                 log.warning("edge-tts unavailable (%s); using Piper for the next %d min",
                             type(e).__name__, self.FALLBACK_COOLDOWN // 60)
                 self._edge_down_until = time.monotonic() + self.FALLBACK_COOLDOWN
-                return await self.piper.synthesize(text)
+                return await self.piper.synthesize(text, voice)
 
-    async def _edge(self, text: str, attempts: int) -> Path:
+    async def _edge(self, text: str, voice: Voice, attempts: int) -> Path:
         out = self.cfg.tmp_dir / f"tts_{uuid.uuid4().hex}.mp3"
         for attempt in range(attempts):
             try:
                 rate = self.cfg.tts_rate
-                if rate in ("", "+0%") and self.cfg.tts_speed != 1.0:
-                    rate = f"{round((self.cfg.tts_speed - 1) * 100):+d}%"
-                communicate = edge_tts.Communicate(text, self.cfg.tts_voice, rate=rate, pitch=self.cfg.tts_pitch)
+                if rate in ("", "+0%") and voice.speed != 1.0:
+                    rate = f"{round((voice.speed - 1) * 100):+d}%"
+                communicate = edge_tts.Communicate(text, voice.edge, rate=rate, pitch=self.cfg.tts_pitch)
                 await asyncio.wait_for(communicate.save(str(out)), timeout=self.EDGE_TIMEOUT)
                 return out
             except Exception as e:  # noqa: BLE001 - the service occasionally drops connections

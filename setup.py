@@ -37,18 +37,26 @@ sys.path.insert(0, str(ROOT))
 
 LANG_PRESETS = {
     "en": {
-        "TTS_VOICE": "en-US-AriaNeural",
+        "TTS_VOICE": "en-GB-RyanNeural",
+        "WORKER_TTS_VOICE": "en-US-AriaNeural",
+        "WORKER_PIPER_VOICE": "en_US-amy-medium",
         "PIPER_VOICE": "en_US-ryan-medium",
         "WHISPER_LANGUAGE": "en",
-        "GREETING_TEXT": "Hi, I'm listening.",
+        "GREETING_TEXT": "I'm listening.",
         "ANNOUNCE_PREFIX": "Claude has finished a task.",
+        "INTRO_TEXT": "This is {name}.",
+        "WORKER_INTRO_TEXT": "This is the worker of project {project}.",
     },
     "ru": {
         "TTS_VOICE": "ru-RU-DmitryNeural",
-        "PIPER_VOICE": "ru_RU-dmitri-medium",
+        "WORKER_TTS_VOICE": "ru-RU-SvetlanaNeural",
+        "WORKER_PIPER_VOICE": "ru_RU-irina-medium",
+        "PIPER_VOICE": "ru_RU-ruslan-medium",
         "WHISPER_LANGUAGE": "ru",
-        "GREETING_TEXT": "Привет, слушаю.",
+        "GREETING_TEXT": "Слушаю.",
         "ANNOUNCE_PREFIX": "Задача выполнена.",
+        "INTRO_TEXT": "Говорит {name}.",
+        "WORKER_INTRO_TEXT": "Говорит работник проекта {project}.",
     },
 }
 
@@ -364,22 +372,22 @@ def main() -> None:
     else:
         env["WHISPER_LANGUAGE"] = lang
         env["TTS_VOICE"] = ask("voice", "edge-tts voice (see `edge-tts --list-voices`)", env.get("TTS_VOICE", ""))
+    if env.get("ASSISTANT_NAME") in (None, "", "Jarvis", "Джарвис"):
+        env["ASSISTANT_NAME"] = "Джарвис" if lang == "ru" else "Jarvis"
     env["WHISPER_MODEL"] = ask(
         "whisper_model", "Whisper model (tiny/base/small/medium/large-v3/turbo)", env.get("WHISPER_MODEL") or "small"
     )
-    if yes("persona", "Playful mascot persona (talks about itself by name: 'Claude finished it!')?",
+    if yes("persona", "Playful mascot persona (talks about itself by name: 'Jarvis finished it!')?",
            env.get("VOICE_PERSONA") == "mascot"):
-        name = "Клод" if lang == "ru" else "Claude"
         env |= {
             "VOICE_PERSONA": "mascot",
-            "ASSISTANT_NAME": ask("assistant_name", "Name it calls itself", env.get("ASSISTANT_NAME") or name),
+            "ASSISTANT_NAME": ask("assistant_name", "Name it calls itself", env["ASSISTANT_NAME"]),
             "ANNOUNCE_PREFIX": "",
             "ANNOUNCE_SUMMARIZE": "true",  # retell task reports in the persona's voice
         }
-        n = env["ASSISTANT_NAME"]
-        env["GREETING_TEXT"] = f"{n} на связи! Что делаем?" if lang == "ru" else f"{n} here! What are we doing?"
+        env["GREETING_TEXT"] = "Что делаем?" if lang == "ru" else "What are we doing?"
     else:
-        env["VOICE_PERSONA"] = ""
+        env["VOICE_PERSONA"] = "serious"  # calm and businesslike
 
     print("\n[4/4] Claude Code")
     claude_bin = env.get("CLAUDE_BIN") or find_claude_bin() or ""

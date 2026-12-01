@@ -25,6 +25,7 @@ WORKER_LOGS = DATA_DIR / "workers"
 OUTBOX = DATA_DIR / "outbox.json"      # messages/files for the owner (scripts/notify.py)
 OUTBOX_FILES = DATA_DIR / "outbox"     # copies of queued files
 USAGE_ALERTS = DATA_DIR / "usage_alerts.json"  # limit windows the owner was already warned about
+VOICE_LINES = DATA_DIR / "voice_lines.json"  # workers the owner is talking to (assistant/roster.py)
 CONTEXT = DATA_DIR / "context.json"    # a "clear the context" being applied (assistant/context.py)
 
 

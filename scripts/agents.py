@@ -31,45 +31,32 @@ sys.path.insert(0, str(ROOT))
 
 import psutil  # noqa: E402
 
-from assistant import store  # noqa: E402
+from assistant import roster, store  # noqa: E402
 from assistant.config import load_config  # noqa: E402
-
-ACTIVE = ("starting", "running", "stopping")
+from assistant.roster import ACTIVE, alive, projects, workers  # noqa: E402
 
 
 # ------------------------------------------------------------------ projects
-def projects() -> list[dict]:
-    return store.load(store.PROJECTS)
-
-
 def find_project(name: str) -> dict:
-    for p in projects():
-        if p["name"].lower() == name.lower():
-            return p
+    project = roster.find_project(name)
+    if project:
+        return project
     known = ", ".join(p["name"] for p in projects()) or "none yet"
     sys.exit(f"Unknown project {name!r}. Known: {known}. Add it with project-add.")
 
 
 # ------------------------------------------------------------------- workers
-def _alive(pid: int | None) -> bool:
-    return bool(pid) and psutil.pid_exists(pid)
-
-
-def workers() -> list[dict]:
-    """All workers; ones whose runner died are marked failed."""
-    items = store.load(store.WORKERS)
-    for w in items:
-        if w["status"] in ACTIVE and w.get("runner_pid") and not _alive(w["runner_pid"]):
-            w["status"] = "failed"
-            store.update(store.WORKERS, w["id"], status="failed", result="The worker process died.")
-    return items
-
-
 def get_worker(worker_id: str) -> dict:
     for w in workers():
         if w["id"] == worker_id:
             return w
     sys.exit(f"No worker {worker_id}. See: status")
+
+
+def check_voice_line(project: str) -> None:
+    if roster.voice_line(project):
+        sys.exit(f"The user is talking to the worker of {project} by phone right now, so don't run a "
+                 "second one there. Try again after that conversation.")
 
 
 def spawn(worker_id: str) -> None:
@@ -139,8 +126,10 @@ def cmd_start(a) -> None:
         busy = next(w for w in active if w["project"] == project["name"])
         sys.exit(f"Worker {busy['id']} is already working in {project['name']}. "
                  f"Use `tell {busy['id']} ...` or `stop {busy['id']}` first.")
-    if len(active) >= cfg.orch_max_workers:
-        sys.exit(f"Already {len(active)} workers running (limit {cfg.orch_max_workers}). Wait or stop one.")
+    check_voice_line(project["name"])
+    if roster.slots_used() >= cfg.orch_max_workers:
+        sys.exit(f"Already {roster.slots_used()} workers busy, counting a phone conversation with one "
+                 f"(limit {cfg.orch_max_workers}). Wait or stop one.")
     w = store.add(store.WORKERS, {
         "project": project["name"], "path": project["path"], "task": a.task, "status": "starting",
         "continue": a.cont, "model": a.model or cfg.orch_worker_model or None,
@@ -174,6 +163,8 @@ def cmd_status(a) -> None:
 
 def cmd_tell(a) -> None:
     w = get_worker(a.id)
+    if w["status"] not in ACTIVE:
+        check_voice_line(w["project"])
     store.update(store.WORKERS, w["id"], pending=[*(w.get("pending") or []), a.message])
     if w["status"] in ACTIVE:
         print(f"Queued for worker {w['id']}: it gets this as soon as its current step finishes.")
@@ -195,7 +186,7 @@ def cmd_stop(a) -> None:
         return
     store.update(store.WORKERS, w["id"], status="stopping")
     pid = w.get("claude_pid")
-    if _alive(pid):
+    if alive(pid):
         proc = psutil.Process(pid)
         for p in [*proc.children(recursive=True), proc]:
             try:
