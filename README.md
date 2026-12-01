@@ -164,7 +164,7 @@ How it behaves:
 | `TTS_VOICE` / `PIPER_VOICE` | Voice for each engine: run `edge-tts --list-voices`, or see [Piper voices](https://huggingface.co/rhasspy/piper-voices). Piper voices download on first use. |
 | `VOICE_PERSONA` / `ASSISTANT_NAME` | `ASSISTANT_NAME` (default `Jarvis`) is the main assistant's name. `serious` makes it calm and businesslike; `mascot` makes it a playful mascot that talks about itself by name ("Jarvis finished it! What's next?"). Task reports are retold in the same style when `ANNOUNCE_SUMMARIZE=true`. |
 | `INTRO_TEXT` / `WORKER_INTRO_TEXT` | How the assistant and a worker introduce themselves, with `{name}` and `{project}`. Empty uses the built-in Russian or English phrase. |
-| `WORKER_TTS_VOICE` / `WORKER_PIPER_VOICE` / `WORKER_TTS_SPEED` | The workers' voice for each engine, and its speed (empty = `TTS_SPEED`). |
+| `WORKER_TTS_ENGINE` / `WORKER_TTS_VOICE` / `WORKER_PIPER_VOICE` / `WORKER_TTS_SPEED` | The workers' engine (empty = `TTS_ENGINE`), their voice for each engine, and its speed (empty = `TTS_SPEED`). |
 | `CALLBACK_MIN_SECONDS` | Hang up mid-task: a result that comes within this many seconds is sent as a text message, a later one gets a callback. |
 | `POWER_ACTION_RULES` / `POWER_ACTION_DELAY` | Voice confirmation and a delay for shutdown, restart and sleep. Set `POWER_ACTION_RULES=false` to turn the rules off. |
 | `CLAUDE_MODEL` | Model for voice turns, e.g. `sonnet` for faster replies. Empty uses the Claude Code default. |
@@ -179,16 +179,27 @@ There are two kinds of speakers:
 | The main assistant, who runs all the workers (`ASSISTANT_NAME`) | "This is Jarvis." | `TTS_VOICE` / `PIPER_VOICE` |
 | A project worker (no name) | "This is the worker of project *shop*." | `WORKER_TTS_VOICE` / `WORKER_PIPER_VOICE` |
 
-A Russian setup that is easy to tell apart on the phone, with a low male voice and a female one:
+A Russian setup: a clear online voice for the assistant and a local one for the workers.
 
 ```ini
 ASSISTANT_NAME=Джарвис
 VOICE_PERSONA=serious
 INTRO_TEXT=Говорит {name}.
 WORKER_INTRO_TEXT=Говорит работник проекта {project}.
-PIPER_VOICE=ru_RU-ruslan-medium          # edge: TTS_VOICE=ru-RU-DmitryNeural
-WORKER_PIPER_VOICE=ru_RU-irina-medium    # edge: WORKER_TTS_VOICE=ru-RU-SvetlanaNeural
+
+TTS_ENGINE=edge
+TTS_VOICE=fr-FR-RemyMultilingualNeural   # low male multilingual voice, speaks Russian
+PIPER_VOICE=ru_RU-denis-medium           # used if the online service fails
+TTS_SPEED=1.0
+
+WORKER_TTS_ENGINE=piper                  # empty = TTS_ENGINE
+WORKER_PIPER_VOICE=ru_RU-dmitri-medium
+WORKER_TTS_SPEED=0.85
 ```
+
+The native Russian online voice, `ru-RU-DmitryNeural`, is also very clear, but the service may stop answering for it
+from some networks. Then you only hear the Piper fallback, so test it first. Keep `PIPER_VOICE` different from
+`WORKER_PIPER_VOICE`, or the two sound the same while the online service is down.
 
 **Who calls.** Reminders, watches, low disk space, plan limits, power outages and Stop-hook reports come from Jarvis.
 A finished worker's report comes from that worker, in the workers' voice. When you call, Jarvis answers. Every call

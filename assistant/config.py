@@ -230,6 +230,7 @@ class Config:
     intro_text: str            # empty = built-in phrase for the language
     worker_intro_text: str
     worker_voice_prompt: str   # base prompt for direct talks with a worker
+    worker_tts_engine: str
     worker_tts_voice: str
     worker_piper_voice: str
     worker_tts_speed: float
@@ -360,6 +361,7 @@ def load_config(require_telegram: bool = True) -> Config:
         intro_text=_get("INTRO_TEXT"),
         worker_intro_text=_get("WORKER_INTRO_TEXT"),
         worker_voice_prompt=base_prompt + safety,
+        worker_tts_engine=(_get("WORKER_TTS_ENGINE") or _get("TTS_ENGINE", "edge")).lower(),
         worker_tts_voice=_get("WORKER_TTS_VOICE", "en-US-AriaNeural"),
         worker_piper_voice=_get("WORKER_PIPER_VOICE"),
         worker_tts_speed=float(_get("WORKER_TTS_SPEED") or _get("TTS_SPEED", "1.0")),

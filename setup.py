@@ -50,8 +50,8 @@ LANG_PRESETS = {
     "ru": {
         "TTS_VOICE": "ru-RU-DmitryNeural",
         "WORKER_TTS_VOICE": "ru-RU-SvetlanaNeural",
-        "WORKER_PIPER_VOICE": "ru_RU-irina-medium",
-        "PIPER_VOICE": "ru_RU-ruslan-medium",
+        "WORKER_PIPER_VOICE": "ru_RU-dmitri-medium",
+        "PIPER_VOICE": "ru_RU-denis-medium",
         "WHISPER_LANGUAGE": "ru",
         "GREETING_TEXT": "Слушаю.",
         "ANNOUNCE_PREFIX": "Задача выполнена.",

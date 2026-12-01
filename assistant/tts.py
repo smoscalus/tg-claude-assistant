@@ -53,6 +53,7 @@ def truncate(text: str, max_chars: int) -> str:
 class Voice:
     """The voice settings of one speaker."""
 
+    engine: str  # "edge" or "piper"
     edge: str
     piper: str
     speed: float
@@ -121,7 +122,8 @@ class TextToSpeech:
     """
 
     EDGE_ATTEMPTS = 2
-    EDGE_TIMEOUT = 6.0
+    EDGE_TIMEOUT = 6.0             # for a short phrase ...
+    EDGE_TIMEOUT_PER_CHAR = 0.04   # ... plus this: a long report takes ~15 s to arrive
     FALLBACK_COOLDOWN = 300.0
 
     def __init__(self, cfg: Config):
@@ -135,8 +137,9 @@ class TextToSpeech:
     def voice(self, worker: bool = False) -> Voice:
         cfg = self.cfg
         if worker:
-            return Voice(cfg.worker_tts_voice, cfg.worker_piper_voice or cfg.piper_voice, cfg.worker_tts_speed)
-        return Voice(cfg.tts_voice, cfg.piper_voice, cfg.tts_speed)
+            return Voice(cfg.worker_tts_engine, cfg.worker_tts_voice, cfg.worker_piper_voice or cfg.piper_voice,
+                         cfg.worker_tts_speed)
+        return Voice(cfg.tts_engine, cfg.tts_voice, cfg.piper_voice, cfg.tts_speed)
 
     def load(self) -> None:
         """Preload the local voices so the first phrase isn't delayed."""
@@ -158,7 +161,7 @@ class TextToSpeech:
         voice = self.voice(worker)
         has_piper = bool(voice.piper) and self.piper.installed()
         async with self._sem:
-            use_piper = self.cfg.tts_engine == "piper" or time.monotonic() < self._edge_down_until
+            use_piper = voice.engine == "piper" or time.monotonic() < self._edge_down_until
             if use_piper and has_piper:
                 return await self.piper.synthesize(text, voice)
             try:
@@ -179,7 +182,8 @@ class TextToSpeech:
                 if rate in ("", "+0%") and voice.speed != 1.0:
                     rate = f"{round((voice.speed - 1) * 100):+d}%"
                 communicate = edge_tts.Communicate(text, voice.edge, rate=rate, pitch=self.cfg.tts_pitch)
-                await asyncio.wait_for(communicate.save(str(out)), timeout=self.EDGE_TIMEOUT)
+                timeout = self.EDGE_TIMEOUT + len(text) * self.EDGE_TIMEOUT_PER_CHAR
+                await asyncio.wait_for(communicate.save(str(out)), timeout=timeout)
                 return out
             except Exception as e:  # noqa: BLE001 - the service occasionally drops connections
                 out.unlink(missing_ok=True)
