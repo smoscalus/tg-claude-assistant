@@ -24,6 +24,7 @@ WORKERS = DATA_DIR / "workers.json"     # orchestrator: background Claude worker
 WORKER_LOGS = DATA_DIR / "workers"
 OUTBOX = DATA_DIR / "outbox.json"      # messages/files for the owner (scripts/notify.py)
 OUTBOX_FILES = DATA_DIR / "outbox"     # copies of queued files
+USAGE_ALERTS = DATA_DIR / "usage_alerts.json"  # limit windows the owner was already warned about
 
 
 @contextmanager

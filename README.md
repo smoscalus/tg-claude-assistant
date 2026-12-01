@@ -31,6 +31,8 @@ out the result.
 - **Voice reminders.** Say "remind me in an hour to call mom", and the assistant phones you at that time.
 - **Computer watchdog.** Say "call me when the render finishes" or "...when this download is done", and you get a
   call when it's ready. It also calls when a drive is running out of space.
+- **Claude plan limits.** Ask "how much of the five-hour limit is left?" or "...of the weekly limit?" and hear the
+  same numbers as `/usage` in Claude Code. The assistant also calls you when a limit is 90% used.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
 - **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
@@ -201,6 +203,29 @@ python scripts/watch.py list | remove ID
 Reminders and watches are stored in `data/` (git-ignored), so they survive restarts. A reminder that came due while
 the computer was off is delivered as soon as the assistant starts again. If you don't pick up, the reminder arrives as
 a Telegram message. Low disk space is checked every 5 minutes (`DISK_MIN_FREE_GB`).
+
+## Claude plan limits
+
+The same numbers as `/usage` in Claude Code: the 5-hour window and the weekly limit, how much is used and left, and
+when each resets. Ask during a call, or run:
+
+```bash
+python scripts/usage.py five-hour
+python scripts/usage.py week
+python scripts/usage.py all
+```
+
+The text is in Russian when `WHISPER_LANGUAGE=ru`, otherwise in English. Every 5 minutes the watchdog checks the limits.
+When either one reaches `USAGE_WARN_PERCENT` (default `90`; `0` turns it off), the assistant calls you once per limit
+window: it says which limit is nearly used up, how much is left and when it resets, and suggests pausing work. It
+calls again only after that limit has reset and filled up again.
+
+How it works: Claude Code keeps an OAuth token in `~/.claude/.credentials.json` (the macOS keychain on a Mac). The
+assistant sends it to the usage endpoint `/usage` itself uses, and never prints or logs it. The endpoint allows only a
+few requests every few minutes, so answers are cached for a minute in `data/usage_cache.json`. When the endpoint
+refuses, or the token has expired, the assistant runs `claude -p /usage`, a local command with no model call, which
+also makes Claude Code renew its token. This needs Claude Code logged in with a Claude subscription (Pro/Max), not an
+API key.
 
 ## Telegram messages and files from scripts
 

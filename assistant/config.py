@@ -61,9 +61,10 @@ def notify_prompt() -> str:
 
 
 def tools_prompt() -> str:
-    """Tell voice-Claude about reminders, watches and Telegram messages (paths filled in at runtime)."""
+    """Tell voice-Claude about reminders, watches, limits and Telegram messages (paths filled in at runtime)."""
     remind = script_cmd("remind.py")
     watch = script_cmd("watch.py")
+    usage = script_cmd("usage.py")
     return (
         "\n\nTools (run them with your shell tool; for reminders and watches the assistant phones the user):\n"
         f"- Reminder: {remind} add --in 90m \"text\"  or  --at \"YYYY-MM-DD HH:MM\" (or just HH:MM). "
@@ -72,6 +73,9 @@ def tools_prompt() -> str:
         f"- Call when a program finishes: {watch} process NAME_OR_PID \"what it is\". "
         f"Call when a download/file is complete: {watch} file PATH \"what it is\". "
         f"List: {watch} list. Cancel: {watch} remove ID.\n"
+        f"- Claude subscription limits (what /usage shows): {usage} five-hour  for the 5-hour window, "
+        f"{usage} week  for the weekly limit ({usage} all for both). It prints % used, % left and "
+        "when it resets, ready to read aloud. Use it when asked how much limit is left.\n"
         + notify_prompt()
         + "Confirm briefly what you scheduled or sent."
     )
@@ -214,6 +218,7 @@ class Config:
     watch_done_text: str
     disk_low_text: str
     disk_min_free_gb: float
+    usage_warn_percent: float
 
     orch_max_workers: int
     orch_worker_model: str
@@ -324,6 +329,7 @@ def load_config(require_telegram: bool = True) -> Config:
         watch_done_text=_get("WATCH_DONE_TEXT", "Good news: {label} has finished."),
         disk_low_text=_get("DISK_LOW_TEXT", "Drive {drive} is almost full: only {free} gigabytes left."),
         disk_min_free_gb=float(_get("DISK_MIN_FREE_GB", "5")),
+        usage_warn_percent=float(_get("USAGE_WARN_PERCENT", "90")),
         orch_max_workers=int(_get("ORCH_MAX_WORKERS", "2")),
         orch_worker_model=_get("ORCH_WORKER_MODEL"),
         worker_done_text=_get("WORKER_DONE_TEXT", "The worker in {project} has finished. {result}"),

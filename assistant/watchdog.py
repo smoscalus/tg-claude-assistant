@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import store
+from . import store, usage
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".download", ".opdownload", ".tmp")
 FILE_STABLE_SECONDS = 60
 DISK_CHECK_SECONDS = 300
+USAGE_CHECK_SECONDS = 300
 
 Notify = Callable[[str, str | None], Awaitable[None]]
 
@@ -37,6 +38,7 @@ class Watchdog:
         self._file_seen: dict[str, tuple[int, float]] = {}  # watch id -> (size, since)
         self._disk_alerted: set[str] = set()
         self._last_disk_check = float("-inf")
+        self._last_usage_check = float("-inf")
 
     def _fire(self, text: str, context: str | None = None) -> None:
         log.info("Watchdog: %s", text)
@@ -56,6 +58,9 @@ class Watchdog:
         if self.cfg.disk_min_free_gb > 0 and time.monotonic() - self._last_disk_check >= DISK_CHECK_SECONDS:
             self._last_disk_check = time.monotonic()
             await asyncio.to_thread(self._check_disks)
+        if 0 < self.cfg.usage_warn_percent <= 100 and time.monotonic() - self._last_usage_check >= USAGE_CHECK_SECONDS:
+            self._last_usage_check = time.monotonic()
+            await asyncio.to_thread(self._check_usage)
 
     # ------------------------------------------------------------ reminders
     def _check_reminders(self) -> None:
@@ -131,6 +136,33 @@ class Watchdog:
                                      f"{free_gb:.1f} GB free. Offer to help find what takes the space.]")
             elif free_gb > limit * 1.2:
                 self._disk_alerted.discard(drive)
+
+    # ------------------------------------------------- Claude plan limits
+    def _check_usage(self) -> None:
+        try:
+            windows = usage.fetch(self.cfg.claude_bin)
+        except Exception as e:  # noqa: BLE001 - offline, logged out...: try again later
+            log.warning("Claude usage check failed: %s", e)
+            return
+        now = datetime.now()
+        alerted = store.load(store.USAGE_ALERTS)
+        for a in alerted:  # forget windows that have already reset
+            if datetime.fromisoformat(a["until"]) < now:
+                store.remove(store.USAGE_ALERTS, a["id"])
+        warned = {a["key"] for a in alerted}
+        lang = self.cfg.whisper_language or "en"
+        for w in windows.values():
+            if w.used < self.cfg.usage_warn_percent or w.key in warned:
+                continue
+            # One call per window: the key changes only when the limit resets.
+            until = w.resets_at or now + timedelta(hours=1)
+            store.add(store.USAGE_ALERTS, {"key": w.key, "until": until.isoformat()})
+            name = "5-hour" if w.kind == "five_hour" else "weekly"
+            reset = f", resetting at {w.resets_at:%Y-%m-%d %H:%M} local time" if w.resets_at else ""
+            self.loop_call(usage.warning(w, lang, now),
+                           f"[Note: you just phoned the user because their {name} Claude plan limit is "
+                           f"{w.used:.0f}% used ({w.left:.0f}% left){reset}. You advised pausing work "
+                           "until it resets; help them decide (e.g. stop running workers).]")
 
     def start(self) -> asyncio.Task:
         self._loop = asyncio.get_running_loop()
