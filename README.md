@@ -190,7 +190,7 @@ WORKER_INTRO_TEXT=Говорит работник проекта {project}.
 TTS_ENGINE=edge
 TTS_VOICE=fr-FR-RemyMultilingualNeural   # low male multilingual voice, speaks Russian
 PIPER_VOICE=ru_RU-denis-medium           # used if the online service fails
-TTS_SPEED=1.0
+TTS_SPEED=1.15
 
 WORKER_TTS_ENGINE=piper                  # empty = TTS_ENGINE
 WORKER_PIPER_VOICE=ru_RU-dmitri-medium
