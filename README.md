@@ -1,5 +1,7 @@
 # tg-claude-assistant
 
+[Инструкция на русском](README.ru.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
 Talk to [Claude Code](https://docs.claude.com/en/docs/claude-code) by **phone**: call a second Telegram account from
 your main one and have a voice conversation with Claude. When Claude finishes a task, it **calls you back** and reads
 out the result.
@@ -9,6 +11,14 @@ out the result.
         ▲                         │                                               │
         └──────── voice ──────────┴────────── edge-tts ◀──────────────────────────┘
 ```
+
+> **Read this before installing.**
+> - This program lets a phone call drive Claude Code on your computer. Whoever controls your main Telegram account
+>   controls it. Start with the default **restricted** mode and read [SECURITY.md](SECURITY.md) before choosing full
+>   access.
+> - It logs in a second Telegram account as a userbot. Telegram watches unofficial clients and can ban accounts.
+> - Each person runs their own copy with their own Telegram accounts and their own Claude login. Don't let other
+>   people use your Claude subscription through your installation.
 
 ## Features
 
@@ -23,8 +33,10 @@ out the result.
   it's sent as a text message instead.
 - **Hang up any time.** If you hang up while Claude is working, it finishes the task anyway. If the task took a while,
   it calls you back with the result. A quick reply arrives as a text message instead.
-- **Safe power commands.** Shutdown, restart, sleep and similar commands need a spoken "yes" first. They then run with
-  a delay (`POWER_ACTION_DELAY`), so you can still say "cancel".
+- **Restricted by default.** Claude may edit files in its own folder and run the assistant's scripts; full access to
+  the computer is an explicit choice. See [Permissions](#permissions).
+- **Power commands (full access only).** Claude is instructed to ask for a spoken "yes" before shutdown, restart or
+  sleep, and to run it with a delay (`POWER_ACTION_DELAY`), so you can still say "cancel".
 - **Power-outage warnings.** The assistant watches your utility's hourly outage schedule and calls you a few minutes
   before the power goes off. Claude tasks started from a call are paused, so you can decide what to do: save or commit
   work, shut the computer down, or carry on. If you don't answer, you get a text message.
@@ -40,26 +52,46 @@ out the result.
   empty conversation, so a long history stops costing tokens.
 - **Interactive setup.** `setup.py` fetches `api_id`/`api_hash` from my.telegram.org, logs the userbot in, resolves
   your account and writes `.env` and the hook config for you.
-- **Safe to publish.** No credentials or personal data live in the code. Everything comes from `.env`, which is
-  git-ignored together with session files, model caches, audio and the local hook config.
+- **No secrets in the code.** Credentials and personal settings come from `.env`, which is git-ignored together with
+  session files, model caches, audio, logs and the local hook config.
 
 ## Requirements
 
-- Python 3.10+
-- [FFmpeg](https://ffmpeg.org/) on `PATH`
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and logged in (`claude` CLI)
-- A **second Telegram account** for the bot (a userbot is a regular user account, not a BotFather bot: bots
-  can't take part in 1:1 calls)
+| What | Notes |
+|---|---|
+| A computer that stays on | Developed and used on Windows 11. Linux and macOS should work but are not tested. |
+| Python | 3.12 is what the lock file is tested with. |
+| [FFmpeg](https://ffmpeg.org/) on `PATH` | Windows: `winget install Gyan.FFmpeg`. Debian/Ubuntu: `sudo apt install ffmpeg`. macOS: `brew install ffmpeg`. Open a new terminal afterwards. |
+| [Claude Code](https://docs.claude.com/en/docs/claude-code) | Install it and run `claude` once to log in with your own account. |
+| Your main Telegram account | The one you call from. |
+| A **second** Telegram account | On its own phone number. A userbot is a regular user account; BotFather bots can't take 1:1 calls. |
+| `api_id` / `api_hash` | From [my.telegram.org](https://my.telegram.org) for the second account; `setup.py` tries to fetch them. |
+| Disk space | About 0.5 GB for Python packages, 0.5 GB for the `small` Whisper model (1.5 GB for `medium`), about 60 MB per Piper voice. With the GPU libraries the packages take about 2.4 GB. |
 
 ## Installation
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/smoscalus/tg-claude-assistant.git
+cd tg-claude-assistant
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.lock.txt
+```
+
+Linux / macOS:
 
 ```bash
 git clone https://github.com/smoscalus/tg-claude-assistant.git
 cd tg-claude-assistant
-python -m venv .venv
-# Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+`requirements.lock.txt` pins every package as used on Windows with Python 3.12. `requirements.txt` pins only the
+direct dependencies and is the one to use elsewhere. For an NVIDIA GPU add `pip install -r requirements-gpu.txt`.
 
 ## Setup
 
@@ -77,10 +109,12 @@ The wizard asks for:
 3. **Your main account**, as `@username` (recommended) or numeric id.
 4. **The language**, which sets the voice, recognition language and phrases. It also asks for the Whisper model size
    and the path to `claude`.
-5. Whether to install the **Stop hook** into `.claude/settings.local.json`.
+5. Whether Claude gets **full access** to the computer. The default is no (see [Permissions](#permissions)).
+6. Whether to install the **Stop hook** into `.claude/settings.local.json`.
 
 Everything is saved to `.env`. See [`.env.example`](.env.example) for all options (VAD sensitivity, timeouts, voice,
-Whisper device, etc.).
+Whisper device, etc.). You can also copy it to `.env` and fill it in by hand, but the userbot session still has to
+be created by `setup.py`.
 
 > Make sure your main account's *Privacy → Calls* settings allow calls from the userbot (e.g. add it to contacts).
 
@@ -90,7 +124,7 @@ Whisper device, etc.).
 python -m assistant
 ```
 
-Keep it running. Call the userbot from your main account: it answers, greets you, and you talk. Pause about a second
+The first start downloads the speech models, which takes a few minutes. Keep it running. Call the userbot from your main account: it answers, greets you, and you talk. Pause about a second
 after you finish speaking and Claude answers. Hang up any time. The bot also hangs up after `CALL_IDLE_TIMEOUT`
 seconds of silence.
 
@@ -113,6 +147,26 @@ This adds a launcher to your Startup folder, so no admin rights are needed. It r
 [`scripts/run_forever.cmd`](scripts/run_forever.cmd) in the background, which restarts the assistant 15 s after it
 exits. Output goes to `logs/service.log`. If another copy is already running (e.g. in a terminal), the background copy
 waits and takes over when that copy stops.
+
+## Permissions
+
+`CLAUDE_PERMISSIONS` in `.env` decides what Claude may do. There is nobody to click "allow" during a phone call, so
+whatever is not allowed in advance is denied.
+
+| | `restricted` (default for new installations) | `full` |
+|---|---|---|
+| Voice conversation | reads and edits files in its own folder, runs the assistant's scripts | any command, without asking |
+| Project workers | read and edit files in their project; can't run tests, builds or git commits unless you allow them | any command, without asking |
+| Shut down / restart by voice | not possible | after a spoken "yes" (an instruction to Claude, not a technical lock) |
+
+- Allow more with `CLAUDE_ALLOWED_TOOLS`, rules in Claude Code's syntax separated by `;`, for example
+  `Bash(git status:*);Bash(npm test:*)`.
+- Claude Code may still run commands it considers read-only (such as `whoami`), and rules in your own Claude Code
+  settings files apply too. Restricted mode is a limit, **not a sandbox**.
+- In restricted mode the assistant's own folder can't be the voice folder (`workspace/` is used instead) or a worker
+  project, and only you can add or remove projects (`scripts/agents.py project-add` in a terminal), not Claude.
+- Installations whose `.env` has no `CLAUDE_PERMISSIONS` line (made before the setting existed) keep full access and
+  log a warning. Add the line to confirm or change that.
 
 ## The Stop hook
 
@@ -156,7 +210,12 @@ How it behaves:
 
 | Setting | Notes |
 |---|---|
-| `CLAUDE_WORKDIR` | Directory whose most recent Claude conversation is continued. Defaults to this project. |
+| `CLAUDE_WORKDIR` | Directory whose most recent Claude conversation is continued. `.env.example` sets `workspace` (a git-ignored folder, created on first start); if empty, the project folder. |
+| `CLAUDE_PERMISSIONS` / `CLAUDE_ALLOWED_TOOLS` | See [Permissions](#permissions). |
+| `AUTO_CLEAR_TOKENS` | When the voice conversation grows past this many tokens (default 40000), Claude saves `notes.md` and starts a new one. `0` = never. |
+| `LEAN_ORCHESTRATOR` | `true` (default): the voice conversation gets only the Bash, Read, Write and Edit tools, no connectors or skills, to save tokens. |
+| `USAGE_SOURCE` | See [Claude plan limits](#claude-plan-limits). |
+| Piper voice licences | Each voice has its own licence, see [License](#license). |
 | `WHISPER_MODEL` | `small` is a good CPU default. Use `medium`/`large-v3`/`turbo` on a GPU. |
 | `WHISPER_DEVICE` | `auto` tries CUDA, then falls back to CPU. For CUDA run `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`; the DLLs are picked up automatically on Windows. |
 | `WHISPER_COMPUTE_TYPE` | On GTX 10xx/16xx (no tensor cores) use `int8_float32`: about 5x faster than the `float16` default there. |
@@ -188,7 +247,7 @@ INTRO_TEXT=Говорит {name}.
 WORKER_INTRO_TEXT=Говорит работник проекта {project}.
 
 TTS_ENGINE=edge
-TTS_VOICE=fr-FR-RemyMultilingualNeural   # low male multilingual voice, speaks Russian
+TTS_VOICE=fr-FR-RemyMultilingualNeural   # low male multilingual voice, speaks Russian (setup.py's choice)
 PIPER_VOICE=ru_RU-denis-medium           # used if the online service fails
 TTS_SPEED=1.15
 
@@ -206,8 +265,7 @@ from some networks. Then you only hear the Piper fallback, so test it first. Kee
 "bring back Jarvis" («верни Джарвиса»). He runs on Haiku with no tools, no settings, no MCP, no memory files and
 no history of Jarvis: about 0.9k tokens of fixed context per turn instead of about 11k, and one-to-two sentence
 answers. His chat restarts small (keeping only the last three exchanges) once it passes `FRIEND_CLEAR_TOKENS`,
-and ends with the call. His voice is the Piper `ruslan` voice raised by `FRIEND_PITCH` (a cartoon-like chirp that
-stays clear). Ask "formulate an idea for Jarvis" («сформулируй идею для Джарвиса») and he states it in a sentence
+and ends with the call. His voice is set by the `FRIEND_*` settings below. Ask "formulate an idea for Jarvis" («сформулируй идею для Джарвиса») and he states it in a sentence
 or two; it is saved and Jarvis gets it as a note in his next turn, even if you hang up in between.
 
 | Setting | Meaning |
@@ -215,7 +273,7 @@ or two; it is saved and Jarvis gets it as a note in his next turn, even if you h
 | `FRIEND_NAME` | His name (default Зяблик / Finch). |
 | `FRIEND_MODEL` | `haiku` by default. |
 | `FRIEND_PROMPT` | Replace his system prompt (keep it tiny). |
-| `FRIEND_TTS_ENGINE` / `FRIEND_TTS_VOICE` / `FRIEND_PIPER_VOICE` / `FRIEND_TTS_SPEED` / `FRIEND_PITCH` | His voice (clear male edge-tts `ru-RU-DmitryNeural`, normal speed, no pitch effect by default; Piper `ru_RU-ruslan-medium` is the offline fallback). |
+| `FRIEND_TTS_ENGINE` / `FRIEND_TTS_VOICE` / `FRIEND_PIPER_VOICE` / `FRIEND_TTS_SPEED` / `FRIEND_PITCH` | His voice. Default: edge-tts (`ru-RU-DmitryNeural` in Russian, `en-US-GuyNeural` otherwise) at normal speed and pitch; in Russian the offline fallback is Piper `ru_RU-ruslan-medium`. `FRIEND_PITCH` above 1 raises the Piper voice. |
 | `FRIEND_CLEAR_TOKENS` | Restart his chat past this size (default 3500, 0 = never). |
 
 **Who calls.** Reminders, watches, low disk space, plan limits, power outages and Stop-hook reports come from Jarvis.
@@ -245,8 +303,8 @@ phrases itself, so switching is instant and costs no tokens. If you word it diff
 Set `OUTAGE_PROVIDER` and `OUTAGE_GROUP` in `.env`:
 
 ```ini
-OUTAGE_PROVIDER=oblenergo_cv   # Chernivtsioblenergo, https://oblenergo.cv.ua/shutdowns/
-OUTAGE_GROUP=10
+OUTAGE_PROVIDER=oblenergo_cv   # the only built-in provider: https://oblenergo.cv.ua/shutdowns/
+OUTAGE_GROUP=1                 # your group number on that schedule
 OUTAGE_WARN_MINUTES=5
 ```
 
@@ -305,12 +363,14 @@ itself, without a model call:
 This happens once per limit window. Nothing resumes by itself: ask Jarvis to continue, or run
 `python scripts/agents.py tell ID "continue"`, and the worker goes on in the same conversation.
 
-How it works: Claude Code keeps an OAuth token in `~/.claude/.credentials.json` (the macOS keychain on a Mac). The
-assistant sends it to the usage endpoint `/usage` itself uses, and never prints or logs it. The endpoint allows only a
-few requests every few minutes, so answers are cached for a minute in `data/usage_cache.json`. When the endpoint
-refuses, or the token has expired, the assistant runs `claude -p /usage`, a local command with no model call, which
-also makes Claude Code renew its token. This needs Claude Code logged in with a Claude subscription (Pro/Max), not an
-API key.
+`USAGE_SOURCE` chooses where the numbers come from. It needs Claude Code logged in with a Claude subscription.
+
+- `cli` (default for new installations): the assistant runs `claude -p /usage`, a local command with no model call,
+  and reads its output. Answers are cached for a minute in `data/usage_cache.json`.
+- `api` (what installations without the setting keep): the assistant reads Claude Code's OAuth token from
+  `~/.claude/.credentials.json` (the keychain on a Mac) and asks the usage endpoint, falling back to the command.
+  Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) don't allow third-party tools to use that
+  token, so prefer `cli`.
 
 ## Telegram messages and files from scripts
 
@@ -330,34 +390,6 @@ message is sent when it starts.
 
 ## Orchestrator mode
 
-Turn the voice Claude into a dispatcher. Instead of coding itself, it starts **workers**: background Claude Code agents,
-each in one project folder with its own context. It keeps track of who is doing what, and the assistant phones you when
-a worker finishes.
-
-```ini
-ORCHESTRATOR=true
-CLAUDE_WORKDIR=orchestrator     # the voice conversation gets its own light folder
-```
-
-Register your projects under short names you can say out loud, then just talk: "start a worker in *bot*: fix the
-login and run the tests", "how is *bot* going?", "tell it to also update the README", "stop it".
-
-```bash
-python scripts/agents.py project-add bot D:/code/my-bot "Telegram bot for the shop"
-python scripts/agents.py start bot "fix the login bug and run the tests"   # --continue = resume the project's last chat
-python scripts/agents.py status | log ID | tell ID "..." | stop ID
-```
-
-- Workers get a self-contained task from the orchestrator. They don't hear the call.
-- Only registered projects can be used. At most one worker runs per project, and at most `ORCH_MAX_WORKERS` run in
-  total.
-- `tell` on a running worker queues the message until its current step ends. On a finished worker, it continues the
-  same conversation.
-- Logs are in `data/workers/`. The orchestrator keeps its own notes in `orchestrator/notes.md`, which is git-ignored.
-- Workers run with `--dangerously-skip-permissions`, like voice turns.
-
-## Orchestrator mode
-
 The Claude you talk to can act as a dispatcher. It keeps a light conversation about your projects and priorities,
 and hands the actual work to **workers**: background Claude Code agents, one per project, each with its own context.
 
@@ -366,21 +398,26 @@ ORCHESTRATOR=true
 CLAUDE_WORKDIR=orchestrator   # its own folder and conversation (see orchestrator/CLAUDE.md)
 ```
 
-Then just talk: "add the project *shop* in D:/code/shop", "in *shop*, fix the checkout bug and run the tests",
-"how is *shop* going?", "tell it to also update the docs", "stop it". When a worker finishes, the assistant calls you
-with its summary.
+Register your projects under short names you can say out loud (with the command below; in full mode also by voice:
+"add the project *shop* in D:/code/shop"), then just talk: "in *shop*, fix the checkout bug", "how is *shop* going?", "tell it to also update the docs",
+"stop it". When a worker finishes, the assistant calls you with its summary.
 
 Under the hood, Claude uses [`scripts/agents.py`](scripts/agents.py). You can run it yourself too:
 
 ```bash
 python scripts/agents.py project-add shop D:/code/shop "online shop"
-python scripts/agents.py start shop "fix the checkout bug, run the tests, commit"
+python scripts/agents.py start shop "fix the checkout bug"
 python scripts/agents.py start shop --continue "..."   # continue that project's latest conversation
 python scripts/agents.py status | log ID | tell ID "..." | stop ID
 ```
 
-Workers only work in registered projects. At most `ORCH_MAX_WORKERS` run at once, one per project. Each worker keeps
-its session, so `tell` continues the same conversation. Logs are in `data/workers/`.
+- Workers get a self-contained task from the orchestrator. They don't hear the call.
+- Only registered projects can be used. At most one worker runs per project, and at most `ORCH_MAX_WORKERS` in total.
+- `tell` on a running worker queues the message until its current step ends. On a finished worker, it continues the
+  same conversation.
+- Logs are in `data/workers/`. The orchestrator keeps its own notes in `orchestrator/notes.md`, which is git-ignored.
+- What workers may do follows [Permissions](#permissions). In restricted mode they can't run tests or commit unless
+  you add rules to `CLAUDE_ALLOWED_TOOLS`.
 
 ## Where the conversation lives
 
@@ -411,16 +448,40 @@ python scripts/context.py clear     # also: status, cancel (before it is applied
 - Nothing is deleted. Old transcripts stay (open one with `claude --resume`), and so do `notes.md`, `CLAUDE.md`,
   Claude Code's own memory, reminders, watches, projects and workers.
 
-## Security
+## Security and privacy
 
-- **Never commit** `.env`, `sessions/` or `*.session`. A session file is a full login to the userbot account. All
-  of these are in `.gitignore`.
-- `claude` runs with `--dangerously-skip-permissions`, which means **anyone who can talk to Claude through this bot
-  can run commands on your machine**. That's why only `OWNER_ID` is answered. Keep your main Telegram account secure
-  (2FA) and consider pointing `CLAUDE_WORKDIR` at a sandboxed directory.
-- The IPC server listens on `127.0.0.1` only and requires the random `IPC_TOKEN`.
-- Userbots are allowed by Telegram's terms only if they don't spam or abuse the API. Use a personal account you
-  control.
+Read [SECURITY.md](SECURITY.md). In short:
+
+- A file in `sessions/` is a full login to the userbot account. Never share or commit it, or `.env`.
+- Only calls from `OWNER_ID` are answered; protect that account with two-step verification.
+- What leaves your computer: your words (transcribed locally) and the files Claude reads go to Anthropic; the text
+  to be spoken goes to Microsoft's online voice service unless `TTS_ENGINE` (and the worker and friend engines) is
+  `piper`; the call and messages go through Telegram.
+- `logs/assistant.log` keeps a readable transcript of every call. It is not rotated; delete it when you like.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `Missing settings in .env` or `Session ... not found` | Run `python setup.py`. |
+| `Port 47823 is busy` | The assistant is already running (perhaps through autostart). |
+| The userbot can't call you | Telegram *Privacy → Calls* of your main account must allow it; add the userbot to your contacts. |
+| `claude` is not found | Set `CLAUDE_BIN` in `.env` to the full path of the executable. |
+| Error about `ffmpeg` | Install FFmpeg and open a new terminal. |
+| Claude says it isn't allowed to do something | Restricted mode; see [Permissions](#permissions). |
+| The voice changes or sounds robotic | The online voice service failed and Piper took over for a few minutes. |
+| It reacts to noise, or doesn't hear you | Adjust `VAD_THRESHOLD`. |
+
+Logs: `logs/assistant.log`, `logs/service.log` (autostart), `logs/hook.log`.
+
+## Updating and removing
+
+Update: `git pull`, `pip install -r requirements.lock.txt` (or `requirements.txt`), then
+`python scripts/autostart.py restart` or restart the program.
+
+Remove: `python scripts/autostart.py uninstall`, `python scripts/projects.py hook-uninstall` (if you used
+`projects.py add`), end the userbot's session in Telegram (*Settings → Devices*), then delete the folder.
+`projects.py` keeps a backup of your global Claude settings in `~/.claude/settings.json.bak-tg-claude-assistant`.
 
 ## Project layout
 
@@ -433,9 +494,11 @@ assistant/
   personas.py       who is speaking, introductions, "switch me to ..." phrases
   roster.py         projects, workers and direct phone conversations
   stt.py / tts.py   faster-whisper / edge-tts or Piper, two voices
-  config.py         settings from .env
+  config.py         settings from .env, permissions, prompts
 hooks/stop_call.py  Claude Code Stop hook
+scripts/            what Claude (and you) run: reminders, watches, workers, messages, limits
 setup.py            interactive setup wizard
+tests/              pytest suite, see CONTRIBUTING.md
 ```
 
 ## Tech
@@ -447,4 +510,15 @@ setup.py            interactive setup wizard
 
 ## License
 
-MIT
+The code in this repository is [MIT](LICENSE). It installs third-party software under other licenses, among them:
+
+- [piper-tts](https://github.com/OHF-Voice/piper1-gpl): **GPL-3.0-or-later**. It is loaded into the program, so if you
+  redistribute a bundle (installer, executable, container image) that includes it, the GPL's terms apply to that
+  bundle.
+- Kurigram, py-tgcalls, ntgcalls, edge-tts, TgCrypto: LGPL.
+- Piper voices are downloaded on first use and have their own dataset licenses: `ru_RU-denis` and `ru_RU-dmitri` are
+  CC0; `ru_RU-ruslan` and `en_US-ryan` are CC BY-NC-SA (non-commercial). Check the model card of any other voice.
+- edge-tts uses a Microsoft online service unofficially; it can stop working at any time.
+
+Using this also means following [Telegram's API terms](https://core.telegram.org/api/terms) and
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
