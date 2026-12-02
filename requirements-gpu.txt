@@ -1,4 +1,5 @@
 # Optional: run faster-whisper on an NVIDIA GPU (CUDA 12 / cuDNN 9).
 #   pip install -r requirements-gpu.txt
-nvidia-cublas-cu12
-nvidia-cudnn-cu12>=9,<10
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cuda-nvrtc-cu12==12.9.86
+nvidia-cudnn-cu12==9.28.1.4
