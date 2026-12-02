@@ -55,6 +55,26 @@ out the result.
 - **No secrets in the code.** Credentials and personal settings come from `.env`, which is git-ignored together with
   session files, model caches, audio, logs and the local hook config.
 
+## Make it yours
+
+The project is meant to be forked: take your own copy and change anything you like (the [MIT license](LICENSE)
+allows it). Nothing you do in a fork affects this repository. A fork of a public repository is public; for a private
+copy, create an empty private repository and push a clone to it. Your `.env`, sessions, logs and notes are
+git-ignored, so they stay out of both.
+
+| To change | Look at |
+|---|---|
+| Names, voices, phrases, language, models, permissions | `.env` (all options in [`.env.example`](.env.example)) |
+| How the orchestrator behaves | [`orchestrator/CLAUDE.md`](orchestrator/CLAUDE.md) |
+| Voice prompts and characters | [`assistant/config.py`](assistant/config.py) |
+| Switching phrases, a new interface language | [`assistant/personas.py`](assistant/personas.py), `LANG_PRESETS` in [`setup.py`](setup.py) |
+| The names Jarvis and Zyablik, which are also written into the code | `assistant/personas.py`, `assistant/worker.py`, `orchestrator/CLAUDE.md` |
+| New things Claude can do by voice | add a program to `scripts/` and describe it in `tools_prompt()` |
+| Your power utility's outage schedule | `PROVIDERS` in [`assistant/outages.py`](assistant/outages.py) |
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the parts fit together. In the commands below, use your fork's
+address.
+
 ## Requirements
 
 | What | Notes |
