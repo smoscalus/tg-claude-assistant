@@ -1,14 +1,13 @@
 import asyncio
-import sys
 import wave
-from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from assistant import personas, store  # noqa: E402
-from assistant.call_session import CallSession  # noqa: E402
-from assistant.claude_bridge import ClaudeSession  # noqa: E402
-from assistant.config import load_config  # noqa: E402
+import pytest
+
+from assistant import personas, store
+from assistant.call_session import CallSession
+from assistant.claude_bridge import ClaudeSession
+from assistant.config import load_config
 
 PROJECTS = [{"name": "shop"}, {"name": "bot"}]
 
@@ -58,35 +57,25 @@ def test_friend_chat_restarts_small():
 
 
 def test_idea_is_stored_and_delivered_once():
-    old = store.load(store.IDEAS)
-    store.replace(store.IDEAS, [])
-    try:
-        cs = CallSession.__new__(CallSession)
-        cs.cfg = SimpleNamespace(friend_name="Зяблик")
-        cs._remember_idea("Ого! Идея для Джарвиса: сделать кнопку шутки. Ещё что?")
-        note = cs._take_ideas()
-        assert "кнопку шутки" in note and "Зяблик" in note
-        assert cs._take_ideas() is None
-    finally:
-        store.replace(store.IDEAS, old)
+    assert store.load(store.IDEAS) == []  # conftest.py points data/ at a temporary folder
+    cs = CallSession.__new__(CallSession)
+    cs.cfg = SimpleNamespace(friend_name="Зяблик")
+    cs._remember_idea("Ого! Идея для Джарвиса: сделать кнопку шутки. Ещё что?")
+    note = cs._take_ideas()
+    assert "кнопку шутки" in note and "Зяблик" in note
+    assert cs._take_ideas() is None
 
 
-def test_pitch_keeps_speed_and_raises_voice(tmp_path=Path("tmp")):
+def test_pitch_keeps_speed_and_raises_voice(tmp_path, monkeypatch):
     from assistant.tts import PiperTTS, Voice
+    monkeypatch.setenv("WHISPER_LANGUAGE", "ru")
     cfg = load_config(False)
     t = PiperTTS(cfg)
-    if not t.installed():
-        return
+    if not t.installed() or not (cfg.models_dir / "piper" / f"{cfg.friend_piper_voice}.onnx").exists():
+        pytest.skip("needs piper and the downloaded Russian voice (tests don't download models)")
     plain, high = tmp_path / "t_plain.wav", tmp_path / "t_high.wav"
     t._synthesize("Привет, это проверка голоса.", Voice("piper", "", cfg.friend_piper_voice, 1.0, 1.0), plain)
     t._synthesize("Привет, это проверка голоса.", Voice("piper", "", cfg.friend_piper_voice, 1.0, 1.22), high)
     dur = lambda p: wave.open(str(p)).getnframes() / wave.open(str(p)).getframerate()  # noqa: E731
     assert abs(dur(plain) - dur(high)) / dur(plain) < 0.05
     assert wave.open(str(high)).getframerate() > wave.open(str(plain)).getframerate() * 1.2
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

@@ -16,9 +16,11 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from . import ipc, roster, store
-from .config import INTERNAL_ENV_FLAG, load_config, notify_prompt
+from .config import (WORKER_SCRIPTS, child_env, exposes_assistant, load_config, notify_prompt, permission_args,
+                     restricted_note)
 from .personas import introduced
 
 WORKER_PROMPT = (
@@ -53,17 +55,20 @@ def _describe_tool(block: dict) -> str:
 
 
 def run_turn(cfg, w: dict, prompt: str, logf) -> tuple[str, bool]:
+    restricted = cfg.permissions != "full"
+    if restricted and exposes_assistant(Path(w["path"])):
+        return "Restricted mode: workers may not run in a folder that holds the assistant itself.", False
     args = [cfg.claude_bin, "-p", "--output-format", "stream-json", "--verbose",
-            "--dangerously-skip-permissions", "--append-system-prompt", WORKER_PROMPT]
+            *permission_args(cfg, scripts=WORKER_SCRIPTS),
+            "--append-system-prompt", WORKER_PROMPT + (restricted_note() if restricted else "")]
     if w.get("model"):
         args += ["--model", w["model"]]
     if w.get("session_id"):
         args += ["--resume", w["session_id"]]
     elif w.get("continue"):
         args.append("--continue")
-    env = os.environ.copy()
-    env[INTERNAL_ENV_FLAG] = "1"  # the Stop hook stays quiet; we report ourselves
-    proc = subprocess.Popen(args, cwd=w["path"], env=env, stdin=subprocess.PIPE,
+    # child_env also marks the process, so the Stop hook stays quiet; we report ourselves.
+    proc = subprocess.Popen(args, cwd=w["path"], env=child_env(), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=logf)
     store.update(store.WORKERS, w["id"], claude_pid=proc.pid)
     if _get(w["id"]).get("status") == "stopping":  # stopped while claude was starting

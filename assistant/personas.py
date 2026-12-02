@@ -119,17 +119,39 @@ def _plain(text: str) -> str:
 def _sound(name: str) -> str:
     """A rough common spelling for Latin project names and Russian speech recognition."""
     text = "".join(_TRANSLIT.get(c, c) for c in _plain(name))
-    text = re.sub(r"[^a-z0-9]", "", text.replace("c", "k"))
-    return text.removeprefix("mosk") or text
+    return re.sub(r"[^a-z0-9]", "", text.replace("c", "k"))
+
+
+def _likeness(heard: str, name: str) -> float:
+    """How much the spoken words sound like a project name.
+
+    People tend to leave out a brand or namespace prefix of a name, or to add one,
+    so besides the whole strings this accepts: either side without its first word
+    ("my-shop" / "shop"), and the exact end of a name if it is at least half of it
+    ("webshop" / "shop").
+    """
+    def without_first(words: list[str]) -> str:
+        tail = _sound(" ".join(words[1:]))
+        return tail if len(tail) >= 3 else ""
+
+    def ratio(a: str, b: str) -> float:
+        return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+    full_heard, full_name = _sound(heard), _sound(name)
+    parts = re.findall(r"[A-ZА-ЯЁ]+(?![a-zа-яё])|[A-ZА-ЯЁ]?[a-zа-яё]+|\d+", name)
+    suffix = 0.9 if len(full_heard) >= 4 and 2 * len(full_heard) >= len(full_name) \
+        and full_name.endswith(full_heard) else 0.0
+    # The shortened forms score a little lower, so that a full name wins over them.
+    return max(ratio(full_heard, full_name), suffix,
+               ratio(full_heard, without_first(parts)) - 0.06,
+               ratio(without_first(_plain(heard).split()), full_name) - 0.06)
 
 
 def match_project(spoken: str, projects: list[dict], threshold: float = 0.72) -> dict | None:
     """The registered project that sounds like `spoken`, if one clearly does."""
-    heard = _sound(spoken)
-    if not heard:
+    if not _sound(spoken):
         return None
-    scored = sorted(((difflib.SequenceMatcher(None, heard, _sound(p["name"])).ratio(), i)
-                     for i, p in enumerate(projects)), reverse=True)
+    scored = sorted(((_likeness(spoken, p["name"]), i) for i, p in enumerate(projects)), reverse=True)
     if not scored or scored[0][0] < threshold:
         return None
     if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:

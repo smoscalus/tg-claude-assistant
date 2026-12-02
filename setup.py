@@ -22,6 +22,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import string
 import sys
 import time
@@ -48,7 +49,7 @@ LANG_PRESETS = {
         "WORKER_INTRO_TEXT": "This is the worker of project {project}.",
     },
     "ru": {
-        "TTS_VOICE": "ru-RU-DmitryNeural",
+        "TTS_VOICE": "fr-FR-RemyMultilingualNeural",  # speaks Russian; Dmitry is the friend's voice
         "WORKER_TTS_VOICE": "ru-RU-SvetlanaNeural",
         "WORKER_PIPER_VOICE": "ru_RU-dmitri-medium",
         "PIPER_VOICE": "ru_RU-denis-medium",
@@ -146,6 +147,21 @@ def write_env(values: dict[str, str]) -> None:
         os.chmod(ENV_PATH, 0o600)
     except OSError:
         pass
+
+
+def load_settings(example: Path, current: Path) -> dict[str, str]:
+    """The saved settings on top of the template's defaults.
+
+    An existing installation must not silently get the template's value for a
+    setting that changes behaviour and that its .env doesn't have yet.
+    """
+    saved = read_env(current)
+    env = read_env(example) | saved
+    if saved.get("OWNER_ID") or saved.get("OWNER_USERNAME"):
+        for key, old_behaviour in (("CLAUDE_PERMISSIONS", "full"), ("USAGE_SOURCE", "api"), ("CLAUDE_WORKDIR", "")):
+            if key not in saved:
+                env[key] = old_behaviour
+    return env
 
 
 # ------------------------------------------------------------- my.telegram.org
@@ -351,7 +367,11 @@ def main() -> None:
     print("You need a SECOND Telegram account for the bot (the 'userbot').")
     print("Nothing you enter here leaves this machine except to Telegram itself.\n")
 
-    env = read_env(ENV_EXAMPLE) | read_env(ENV_PATH)
+    if not shutil.which("ffmpeg"):
+        info("Warning: ffmpeg is not on PATH. Install it before starting the assistant (see README).\n")
+
+    saved = read_env(ENV_PATH)
+    env = load_settings(ENV_EXAMPLE, ENV_PATH)
 
     phone = ask_phone(normalize_phone(env.get("USERBOT_PHONE", "")) or "")
     env["USERBOT_PHONE"] = phone
@@ -368,7 +388,10 @@ def main() -> None:
     current_lang = env.get("WHISPER_LANGUAGE") or "en"
     lang = ask("lang", f"Conversation language ({'/'.join(LANG_PRESETS)} or other code)", current_lang).lower()
     if lang in LANG_PRESETS:
-        env |= LANG_PRESETS[lang]
+        if saved.get("OWNER_ID") and lang == saved.get("WHISPER_LANGUAGE"):
+            env = LANG_PRESETS[lang] | env  # same language again: keep the chosen voices and phrases
+        else:
+            env |= LANG_PRESETS[lang]
     else:
         env["WHISPER_LANGUAGE"] = lang
         env["TTS_VOICE"] = ask("voice", "edge-tts voice (see `edge-tts --list-voices`)", env.get("TTS_VOICE", ""))
@@ -399,6 +422,13 @@ def main() -> None:
     write_env(env)
     info(f"Settings saved to {ENV_PATH.name}")
 
+    print("\nWhat may Claude do on this computer? Anyone who controls your main Telegram account")
+    print("controls Claude. Restricted: it can read and edit files in its own folder (or a worker's")
+    print("project) and run the assistant's scripts. Full: it runs ANY command without asking.")
+    full = yes("full_access", "Give Claude FULL access to this computer?", env.get("CLAUDE_PERMISSIONS") == "full")
+    env["CLAUDE_PERMISSIONS"] = "full" if full else "restricted"
+    write_env(env)
+
     if yes("hook", "Install the Stop hook (Claude calls you when it finishes a task)?"):
         install_hook()
 
@@ -411,6 +441,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except KeyboardInterrupt:
-        print("\nAborted.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nAborted. setup.py is interactive; run it in a terminal.")
         sys.exit(1)

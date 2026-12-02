@@ -1,5 +1,9 @@
 """Claude subscription limits: the 5-hour window and the weekly limit (what /usage shows).
 
+USAGE_SOURCE=cli (the default for new installations) only parses the output of the local
+`claude -p /usage` command. The rest of this description is about USAGE_SOURCE=api, which
+older installations keep: Anthropic's terms don't allow third-party tools to use the token.
+
 Reads the OAuth token Claude Code keeps locally and asks the same endpoint `/usage` uses.
 The token is never printed or logged. Access tokens are short-lived; Claude Code renews them
 whenever it runs, so when ours is stale we run the local `claude -p /usage` command once
@@ -22,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .config import INTERNAL_ENV_FLAG
+from .config import child_env
 from .store import DATA_DIR
 
 log = logging.getLogger(__name__)
@@ -82,7 +86,7 @@ def _read_oauth() -> dict:
 
 def _run_cli(claude_bin: str) -> str:
     """`claude -p /usage`: a local command (no model call). It also renews Claude Code's token."""
-    env = {**os.environ, INTERNAL_ENV_FLAG: "1", "MSYS_NO_PATHCONV": "1"}
+    env = child_env(MSYS_NO_PATHCONV="1")
     try:
         return subprocess.run([claude_bin, "-p", "/usage"], capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=90, env=env, cwd=str(Path.home()),
@@ -171,13 +175,15 @@ def _save_cache(cache: dict) -> None:
     os.replace(tmp, CACHE)
 
 
-def fetch_raw(claude_bin: str = "claude") -> dict:
+def fetch_raw(claude_bin: str = "claude", source: str = "cli") -> dict:
+    """The limits in the API's shape. `source="api"` also reads Claude Code's OAuth
+    token and asks the usage endpoint; "cli" only runs `claude -p /usage`."""
     cache = _load_cache()
     now = time.time()
     if cache.get("data") and now - cache.get("fetched", 0) < CACHE_FRESH_SECONDS:
         return cache["data"]
-    error = "rate limited"
-    if now >= cache.get("backoff_until", 0):
+    error = "rate limited" if source == "api" else "no numbers in the output of claude -p /usage"
+    if source == "api" and now >= cache.get("backoff_until", 0):
         try:
             data = _api(claude_bin)
             _save_cache({"fetched": now, "data": data})
@@ -201,8 +207,8 @@ def fetch_raw(claude_bin: str = "claude") -> dict:
     raise UsageError(f"usage request failed: {error}")
 
 
-def fetch(claude_bin: str = "claude") -> dict[str, Window]:
-    data = fetch_raw(claude_bin)
+def fetch(claude_bin: str = "claude", source: str = "cli") -> dict[str, Window]:
+    data = fetch_raw(claude_bin, source)
     out = {}
     for kind in WINDOWS:
         w = data.get(kind)

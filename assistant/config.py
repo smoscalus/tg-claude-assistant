@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = PROJECT_ROOT / ".env"
@@ -17,6 +17,80 @@ ENV_PATH = PROJECT_ROOT / ".env"
 # Set on every `claude` subprocess we spawn, so the Stop hook can tell
 # our own voice turns apart from real tasks and not call back about them.
 INTERNAL_ENV_FLAG = "TG_ASSISTANT_INTERNAL"
+
+# Settings that Claude processes don't need. The project scripts they run read .env themselves.
+PRIVATE_KEYS = ("API_ID", "API_HASH", "USERBOT_PHONE", "OWNER_ID", "OWNER_USERNAME", "IPC_TOKEN")
+
+# The project scripts Claude may run in restricted mode (see permission_args).
+ASSISTANT_SCRIPTS = ("remind.py", "watch.py", "usage.py", "context.py", "notify.py", "switch.py", "agents.py")
+
+# Workers get fewer: they report and hand the call back, they don't manage the assistant.
+WORKER_SCRIPTS = ("notify.py", "switch.py")
+
+# Default folder for the voice conversation when the project folder itself must not be used.
+SAFE_WORKDIR = PROJECT_ROOT / "workspace"
+
+
+def child_env(**extra: str) -> dict[str, str]:
+    """Environment for a `claude` subprocess: ours, without the Telegram and IPC secrets.
+
+    Only values that .env holds are removed, so that scripts started by Claude can
+    load them again. Settings given purely as environment variables are passed on.
+    """
+    env = os.environ.copy()
+    stored = dotenv_values(ENV_PATH) if ENV_PATH.exists() else {}
+    for key in PRIVATE_KEYS:
+        if stored.get(key):
+            env.pop(key, None)
+    env.update(extra)
+    env[INTERNAL_ENV_FLAG] = "1"  # tells our Stop hook to stay quiet
+    return env
+
+
+def permission_mode() -> str:
+    """CLAUDE_PERMISSIONS: "full" or "restricted".
+
+    A missing setting means "full": that is how installations made before the
+    setting existed behave. .env.example and setup.py write "restricted", and any
+    other value (including empty) is treated as "restricted" too.
+    """
+    value = os.getenv("CLAUDE_PERMISSIONS")
+    return "full" if value is None or value.strip().lower() == "full" else "restricted"
+
+
+def permission_args(cfg, folder: str | Path | None = None, scripts: tuple[str, ...] = ASSISTANT_SCRIPTS) -> list[str]:
+    """Command-line flags that decide what a `claude` process may do without asking.
+
+    Nobody can click "allow" during a phone call, so in restricted mode anything
+    not listed here is simply denied: Claude may read and edit files in its own
+    folder and run the assistant's scripts. This limits Claude; it is not a sandbox.
+    """
+    if cfg.permissions == "full":
+        return ["--dangerously-skip-permissions"]
+    if folder is not None and exposes_assistant(Path(folder)):
+        return ["--permission-mode", "plan"]  # look, don't touch
+    rules = [f"Bash({script_cmd(name)}:*)" for name in scripts]
+    return ["--permission-mode", "acceptEdits",
+            "--allowedTools", *rules, *cfg.allowed_tools,
+            "--disallowedTools", "Read(**/.env)", "Read(**/*.session)"]
+
+
+def exposes_assistant(folder: Path) -> bool:
+    """Would editing files in `folder` allow changing the assistant's code or secrets?"""
+    folder = folder.resolve()
+    if folder == PROJECT_ROOT or folder in PROJECT_ROOT.parents:
+        return True
+    return any(folder.is_relative_to(PROJECT_ROOT / sub)
+               for sub in ("assistant", "scripts", "hooks", "sessions", "data", ".claude", ".venv"))
+
+
+def restricted_note() -> str:
+    return (
+        "\n\nYou run in restricted mode: you may read and edit files in your own folder and run the "
+        "assistant's scripts listed to you; other commands are denied, including shutting down the "
+        "computer. If something is denied, don't look for a workaround: say briefly that the current "
+        "permission settings don't allow it."
+    )
 
 DEFAULT_VOICE_PROMPT = (
     "You are talking to the user over a live phone call. Your reply will be "
@@ -237,6 +311,9 @@ class Config:
 
     claude_bin: str
     claude_workdir: Path
+    permissions: str           # "full" or "restricted", see permission_args
+    allowed_tools: list[str]   # extra permission rules for restricted mode
+    usage_source: str          # "cli" (claude -p /usage) or "api" (OAuth token, old behaviour)
     claude_timeout: int
     claude_model: str
     voice_prompt: str
@@ -361,7 +438,21 @@ def load_config(require_telegram: bool = True) -> Config:
     name = _get("ASSISTANT_NAME", "Jarvis")
     persona_prompt = {"mascot": mascot_persona(name), "serious": serious_persona()}.get(persona, "")
     base_prompt = _get("VOICE_SYSTEM_PROMPT", DEFAULT_VOICE_PROMPT)
-    safety = power_rules(int(_get("POWER_ACTION_DELAY", "60"))) if _bool("POWER_ACTION_RULES", True) else ""
+    permissions = permission_mode()
+    if permissions == "restricted":
+        safety = restricted_note()
+    elif _bool("POWER_ACTION_RULES", True):
+        safety = power_rules(int(_get("POWER_ACTION_DELAY", "60")))
+    else:
+        safety = ""
+    workdir = _path(_get("CLAUDE_WORKDIR", str(PROJECT_ROOT)))
+    if permissions == "restricted" and exposes_assistant(workdir):
+        workdir = SAFE_WORKDIR  # editing the scripts it may run would undo the restriction
+    if workdir == SAFE_WORKDIR:
+        workdir.mkdir(exist_ok=True)
+    # A missing USAGE_SOURCE keeps the behaviour of older installations.
+    usage_source = os.getenv("USAGE_SOURCE")
+    usage_source = "api" if usage_source is None or usage_source.strip().lower() == "api" else "cli"
     orchestrator = _bool("ORCHESTRATOR", False)
     ru = (_get("WHISPER_LANGUAGE") or "").lower() == "ru"
     friend = _get("FRIEND_NAME", "Зяблик" if ru else "Finch")
@@ -377,7 +468,10 @@ def load_config(require_telegram: bool = True) -> Config:
         session_name=_get("SESSION_NAME", "userbot"),
         session_dir=_path(_get("SESSION_DIR", "sessions")),
         claude_bin=_get("CLAUDE_BIN") or find_claude_bin() or "claude",
-        claude_workdir=_path(_get("CLAUDE_WORKDIR", str(PROJECT_ROOT))),
+        claude_workdir=workdir,
+        permissions=permissions,
+        allowed_tools=[r.strip() for r in _get("CLAUDE_ALLOWED_TOOLS").split(";") if r.strip()],
+        usage_source=usage_source,
         claude_timeout=int(_get("CLAUDE_TIMEOUT", "600")),
         claude_model=_get("CLAUDE_MODEL"),
         voice_prompt=base_prompt

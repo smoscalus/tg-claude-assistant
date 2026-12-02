@@ -147,7 +147,7 @@ class Watchdog:
     def _check_usage(self) -> None:
         """At the threshold: pause the workers (no model involved), then phone the owner."""
         try:
-            windows = usage.fetch(self.cfg.claude_bin)
+            windows = usage.fetch(self.cfg.claude_bin, self.cfg.usage_source)
         except Exception as e:  # noqa: BLE001 - offline, logged out...: try again later
             log.warning("Claude usage check failed: %s", e)
             return  # the interval stays: still short if we were close to the threshold

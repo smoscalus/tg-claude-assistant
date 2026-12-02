@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 
 from assistant import roster, store  # noqa: E402
-from assistant.config import load_config  # noqa: E402
+from assistant.config import INTERNAL_ENV_FLAG, exposes_assistant, load_config  # noqa: E402
 from assistant.roster import ACTIVE, projects, workers  # noqa: E402
 
 
@@ -42,6 +42,13 @@ def find_project(name: str) -> dict:
         return project
     known = ", ".join(p["name"] for p in projects()) or "none yet"
     sys.exit(f"Unknown project {name!r}. Known: {known}. Add it with project-add.")
+
+
+def check_may_change_projects() -> None:
+    """In restricted mode the list of projects is the list of folders Claude may edit,
+    so only the user changes it: from a terminal, not through the assistant's Claude."""
+    if load_config(require_telegram=False).permissions != "full" and os.environ.get(INTERNAL_ENV_FLAG):
+        sys.exit("Restricted mode: only the user can change the project list, by running this command in a terminal.")
 
 
 # ------------------------------------------------------------------- workers
@@ -102,9 +109,12 @@ def cmd_projects(_) -> None:
 
 
 def cmd_project_add(a) -> None:
+    check_may_change_projects()
     path = Path(a.path).expanduser().resolve()
     if not path.is_dir():
         sys.exit(f"Not a folder: {path}")
+    if load_config(require_telegram=False).permissions != "full" and exposes_assistant(path):
+        sys.exit("Restricted mode: a folder that holds the assistant itself can't be a project.")
     for p in projects():
         if p["name"].lower() == a.name.lower():
             store.remove(store.PROJECTS, p["id"])
@@ -113,6 +123,7 @@ def cmd_project_add(a) -> None:
 
 
 def cmd_project_remove(a) -> None:
+    check_may_change_projects()
     store.remove(store.PROJECTS, find_project(a.name)["id"])
     print(f"Removed project {a.name} (the folder itself is untouched).")
 

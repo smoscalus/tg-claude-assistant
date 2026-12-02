@@ -35,7 +35,7 @@ def main() -> None:
     cfg = load_config(require_telegram=False)
     lang = cfg.whisper_language or "en"
     try:
-        windows = usage.fetch(cfg.claude_bin)
+        windows = usage.fetch(cfg.claude_bin, cfg.usage_source)
     except usage.UsageError as e:
         sys.exit(("Не удалось узнать лимиты Claude: " if lang.startswith("ru") else
                   "Could not get the Claude limits: ") + str(e))

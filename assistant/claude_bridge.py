@@ -13,7 +13,6 @@ import asyncio
 import collections
 import json
 import logging
-import os
 import re
 import tempfile
 import time
@@ -21,7 +20,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from . import context
-from .config import INTERNAL_ENV_FLAG, Config
+from .config import ASSISTANT_SCRIPTS, WORKER_SCRIPTS, Config, child_env, permission_args
 
 log = logging.getLogger(__name__)
 
@@ -39,11 +38,10 @@ COMPACT_PROMPT = (
 
 
 def _env(lite: bool = False) -> dict[str, str]:
-    env = os.environ.copy()
-    env[INTERNAL_ENV_FLAG] = "1"  # tells our Stop hook to stay quiet
     if lite:  # no memory files, no CLAUDE.md, no thinking: nothing but the prompt and the chat
-        env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", MAX_THINKING_TOKENS="0")
-    return env
+        return child_env(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_CLAUDE_MDS="1",
+                         MAX_THINKING_TOKENS="0")
+    return child_env()
 
 
 class ClaudeSession:
@@ -96,7 +94,8 @@ class ClaudeSession:
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--dangerously-skip-permissions",
+            *(permission_args(self.cfg, self.workdir, WORKER_SCRIPTS) if self.worker
+              else permission_args(self.cfg, scripts=ASSISTANT_SCRIPTS)),
             "--append-system-prompt", self.prompt,
         ]
         if self.model:
@@ -227,7 +226,9 @@ class ClaudeSession:
                 assert self.proc and self.proc.stdin and self.proc.stdout
                 self.interrupted = False
                 if self.lite and self._fresh and self.recent:
-                    text = ("[Недавний разговор: " + " | ".join(f"он: {u} / ты: {a}" for u, a in self.recent)
+                    title, he, you = (("Недавний разговор", "он", "ты") if self.cfg.whisper_language == "ru"
+                                      else ("Recent chat", "user", "you"))
+                    text = (f"[{title}: " + " | ".join(f"{he}: {u} / {you}: {a}" for u, a in self.recent)
                             + "]\n" + text)
                 self._fresh = False
                 log.info("-> Claude: %s", text)

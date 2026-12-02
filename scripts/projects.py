@@ -33,6 +33,8 @@ KEY = "ANNOUNCE_PROJECTS"
 
 # ------------------------------------------------------------------ .env
 def get_projects() -> list[Path]:
+    if not ENV_PATH.exists():
+        sys.exit(f"{ENV_PATH} does not exist yet. Run `python setup.py` first.")
     for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
         m = re.match(rf"^\s*{KEY}\s*=(.*)$", line)
         if m:

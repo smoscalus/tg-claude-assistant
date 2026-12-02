@@ -40,6 +40,13 @@ def main() -> None:
     for noisy in ("pyrogram", "httpx", "httpx2", "huggingface_hub", "faster_whisper"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    if os.getenv("CLAUDE_PERMISSIONS") is None:
+        logging.getLogger("assistant").warning(
+            "CLAUDE_PERMISSIONS is not set: Claude runs with FULL access to this computer, as before. "
+            "Set it in .env to 'full' to confirm, or to 'restricted'.")
+    logging.getLogger("assistant").info("Claude permissions: %s; voice folder: %s", cfg.permissions,
+                                        cfg.claude_workdir)
+
     text = None
     if args.announce_file or args.announce:
         logging.getLogger("assistant").info("One-shot call mode started (pid %s)", os.getpid())

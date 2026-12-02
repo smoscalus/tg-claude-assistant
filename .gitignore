@@ -31,6 +31,8 @@ __pycache__/
 venv/
 env/
 *.egg-info/
+.pytest_cache/
+.ruff_cache/
 build/
 dist/
 
@@ -42,6 +44,9 @@ Thumbs.db
 
 # ---- Reminders / watches (personal) ----
 data/
+
+# ---- Default folder of the voice conversation ----
+workspace/
 
 # ---- Orchestrator workspace (only the instructions are shared) ----
 orchestrator/*
